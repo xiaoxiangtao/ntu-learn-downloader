@@ -1,0 +1,31 @@
+{
+  "_comment": [
+    "Template for a course glossary. Copy to <glossary_dir>/<COURSE_CODE>.json and edit,",
+    "or generate one from the course's slide PDFs:",
+    "    python scripts/python/build_course_glossary.py AB1234",
+    "This file is the ONLY place course-specific knowledge lives. Both ASR engines read it:",
+    "Qwen3-ASR as its vocabulary-bias `context`, Whisper as its `initial_prompt`.",
+    "Spelling matters more than coverage -- 'scikit-learn' biases correctly, 'Scikit Learn' does not.",
+    "Keep the list short: past runs showed no accuracy gain beyond ~60 terms, while the model's",
+    "tendency to recite the list over silence grew roughly threefold."
+  ],
+  "course": "AB1234",
+  "prompt_context": "Lecture on <subject>. <Optional: any accent or delivery context that helps the recogniser.>",
+  "manual": [
+    "terms you add by hand, never overwritten by a re-run",
+    "NTULearn",
+    "Kaltura"
+  ],
+  "terms": [
+    "auto-extracted terms, replaced whenever the slides are re-scanned",
+    "scikit-learn",
+    "PyTorch",
+    "Jupyter Notebook"
+  ],
+  "sources": {
+    "pdf": 0,
+    "translation_glossary": 0,
+    "manual": 3
+  },
+  "updated": "2026-01-01"
+}

@@ -1,0 +1,9 @@
+# Download stage: Blackboard REST/API traversal, Chrome cookie reuse, Kaltura HLS capture.
+# Runs anywhere (no Apple Silicon requirement).
+# After installing, also fetch the browser: `playwright install chromium`
+requests
+beautifulsoup4
+browser_cookie3
+playwright
+yt-dlp
+imageio-ffmpeg

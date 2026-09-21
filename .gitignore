@@ -1,0 +1,29 @@
+# ---- Downloaded course material. Never commit this: it is your institution's
+#      copyrighted content, and manifests record your own course IDs.
+learn/
+*/course_manifest.json
+
+# ---- Course glossaries are derived from lecture slides, so they are course-specific
+#      and slide-derived. Keep yours local; examples/glossary.example.json is the template.
+data/glossaries/
+
+# ---- Runtime output
+log/
+_generated/
+.venvs/
+
+# ---- A config file accidentally placed inside the repo (its home is ~/.config/
+#      ntu-learn-downloader/config.json) would contain absolute local paths.
+config.json
+
+# ---- Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- Editors / OS
+.DS_Store
+.idea/
+.vscode/

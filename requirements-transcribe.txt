@@ -1,0 +1,7 @@
+# Transcription + translation stage. Apple Silicon only: MLX runs on Metal.
+# mlx-whisper  -- fallback ASR engine (--engine whisper)
+# mlx-lm       -- local translation models (Hy-MT2 / Qwen) for subtitle generation
+# pdfplumber   -- reads course slide PDFs when building a course glossary
+mlx-whisper
+mlx-lm
+pdfplumber
