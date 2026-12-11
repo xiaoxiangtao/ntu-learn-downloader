@@ -1,0 +1,8 @@
+# Everything the downloader needs. Installed into <repo>/.venv by scripts/setup.py.
+# Playwright also needs its Chromium: `python -m playwright install chromium` (setup.py does it).
+# browser_cookie3 is only installed when you choose --auth cookies.
+requests
+beautifulsoup4
+playwright
+yt-dlp
+imageio-ffmpeg

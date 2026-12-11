@@ -27,3 +27,6 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# ---- Tool-owned browser profile (holds your NTULearn/Zoom sign-in) and its virtualenv
+.auth/
