@@ -1,170 +1,127 @@
 # NTU-Learn Downloader
 
-An [Agent Skill](https://docs.claude.com/en/docs/claude-code/skills) that archives NTULearn
-(Blackboard Ultra) course material — files, Kaltura lecture recordings, Media Gallery
-recordings — and optionally turns those recordings into transcripts and bilingual
-English/Chinese subtitles entirely on-device.
+Keeps a local, incremental copy of your NTULearn (Blackboard Ultra) courses: every file, every
+Kaltura lecture recording, Media Gallery recordings, Zoom cloud recordings linked from the course,
+and the text written on course pages. Run it again whenever you like; it only fetches what is new.
 
-It is written for an agent runtime such as Claude Code or Codex: `SKILL.md` is the
-instruction set the agent follows, and `scripts/` holds the Python it calls. The scripts are
-plain CLIs, so you can also run the whole pipeline by hand.
+It works as an [Agent Skill](https://docs.claude.com/en/docs/claude-code/skills) for Claude Code,
+Codex and similar agents (`SKILL.md` is what the agent follows), and as a plain command-line tool.
+It runs on **Windows, macOS and Linux** with ordinary user permissions.
 
-## What it actually does
+## What it downloads
 
-| Stage | Needs | Result |
-|---|---|---|
-| **Download** | Any OS, Chrome logged into NTULearn | Course files (PDF/PPTX/notebooks/…), Kaltura lecture videos, Media Gallery recordings, all recorded in an incremental `course_manifest.json` |
-| **Transcribe** | Apple Silicon | Word-level-timestamped transcripts via Qwen3-ASR (mlx-whisper as fallback), biased with a per-course glossary |
-| **Translate** | Apple Silicon | English / Chinese / bilingual `.srt`, translated locally with an MLX model — no API key, nothing leaves the machine |
+| Source on NTULearn | Saved as |
+|---|---|
+| Files (PDF, PPTX, notebooks, data, zips: any type), including files embedded in pages | `learn/<course>/<same folder structure>/` |
+| Kaltura lecture videos | `learn/<course>/videos/*.mp4` |
+| Media Gallery recordings (found automatically, whatever the link is called) | `learn/<course>/media_gallery/*.mp4` |
+| Zoom cloud recordings linked from the course (passcode taken from the link description) | `learn/<course>/zoom_recordings/*.mp4` |
+| Text typed directly on course pages (syllabus, assessment, schedule) | `learn/<course>/course_pages.md` |
 
-Design points that took the most iteration, in case you are building something similar:
-
-- **Incremental by default.** Every run merges into the existing manifest instead of
-  overwriting it, and skips anything already on disk. Re-running on a course you already
-  downloaded only fetches what is new.
-- **Media Gallery needs a real Kaltura session.** Copied browser cookies alone return
-  "Access Denied"; you have to follow the course's Blackboard LTI launch redirect in the same
-  browser context first. See [references/workflow.md](references/workflow.md).
-- **Glossary bias beats prompt priming for ASR.** Qwen3-ASR applies a vocabulary `context` on
-  every inference; on 8 known misrecognitions it scored 8/8 against Whisper's 6/8, whose
-  `initial_prompt` only reaches the first 30-second window.
-- **Subtitles are re-segmented before translation.** Translating Whisper's own segment grid
-  segment-by-segment was the root cause of most failures: it splits sentences mid-idiom. The
-  pipeline rebuilds sentence-complete units from word timestamps first.
-- **Reading speed is enforced across the whole video**, not per cue — splitting a too-fast cue
-  into shorter cues does not lower its characters-per-second.
-
-## Requirements
-
-- **Python 3.10+**
-- **Chrome**, logged into NTULearn. Cookies are read with `browser_cookie3`; the scripts never
-  print, log, or store cookie values.
-- **ffmpeg** for audio decode/remux.
-- **Apple Silicon** for the transcribe/translate stages only — they run on [MLX](https://github.com/ml-explore/mlx)
-  via Metal. The download stage has no such requirement, so you can download on any machine and
-  transcribe on a Mac.
-- Roughly **12 GB** of model downloads if you want subtitles.
+Everything is recorded in `learn/<course>/course_manifest.json`, so re-runs skip what you already
+have. If you delete a video on purpose and want it to stay deleted, set its manifest `status` to
+something starting with `deleted` (e.g. `"deleted_by_me"`).
 
 ## Quick start
 
-```bash
-git clone https://github.com/xiangtaoxiao/ntu-learn-downloader.git
-cd /wherever/you/want/courses/to/land
-
-# 1. See what is missing. Installs and writes nothing.
-python /path/to/ntu-learn-downloader/scripts/setup_skill.py
-
-# 2. Tell it where things go, and install only the stages you need.
-python /path/to/ntu-learn-downloader/scripts/setup_skill.py --workspace-root . --save
-python /path/to/ntu-learn-downloader/scripts/setup_skill.py --create-venvs download --save
-
-# Subtitles too? Add the Apple-Silicon stages and pre-fetch their models.
-python /path/to/ntu-learn-downloader/scripts/setup_skill.py --create-venvs transcribe,qwen --save
-python /path/to/ntu-learn-downloader/scripts/setup_skill.py --download-models asr,translation
-```
-
-`setup_skill.py` reports every dependency as `[ok]` / `[--]` missing / `[!!]` warning, each with
-the exact command that fixes it. `--json` gives an agent the same thing machine-readably.
-
-Already manage your own environment? Point at its interpreter instead of creating a venv:
+You need **Python 3.10+** and about 400 MB of disk for the tool itself (mostly its own Chromium).
 
 ```bash
-python scripts/setup_skill.py --transcribe-python /path/to/your/python --save
+git clone https://github.com/xiaoxiangtao/ntu-learn-downloader.git
+cd ntu-learn-downloader
+
+python scripts/setup.py          # asks where to save courses and how to sign in, installs, checks
+python scripts/ntu.py login      # a browser window opens: sign in to NTULearn once (add --zoom for Zoom recordings)
+python scripts/ntu.py courses    # lists your courses
+python scripts/ntu.py courses --add CA6115 CA6123
+python scripts/ntu.py update     # downloads everything new; run it again any time
 ```
 
-**It will not install into an environment it did not create.** `--create-venvs` refuses to write
-into a conda/mamba prefix, so it cannot disturb an existing conda setup.
+On Windows use `py` instead of `python` if that is how Python is installed. No admin rights,
+`pip install` into your own Python, or virtualenv activation are needed: `setup.py` creates
+`.venv/` inside this folder and `ntu.py` uses it automatically.
 
-Then follow [SKILL.md](SKILL.md) — or just point your agent at this directory and ask it to
-download a course.
+`python scripts/ntu.py update --course CA6115 --only files,videos` limits a run;
+the steps are `files, videos, gallery, zoom, pages`.
+
+## Signing in
+
+**Default: the tool's own browser profile.** `ntu.py login` opens a separate Chromium window that
+belongs to this tool (stored in `<workspace>/.auth/`). You sign in with NTU SSO and MFA once; later
+runs reuse that sign-in invisibly. NTULearn's own session ends when the browser closes, but the
+Microsoft SSO sign-in behind it lasts for weeks, so `update` signs back in by itself. When that
+expires too, `update` tells you to run `login` again.
+
+This never reads your everyday browser, which is why it works where cookie copying does not:
+
+| Copying cookies from your everyday browser (`--auth cookies`) | Problem |
+|---|---|
+| macOS | The process reading them needs **Full Disk Access** (System Settings > Privacy & Security), granted to your terminal, IDE or agent app |
+| Windows, Chrome/Edge | Cookies are locked while the browser runs and, since Chrome 127, encrypted with an app-bound key that other programs cannot read without admin rights. Firefox usually works |
+| Any | Your browser's NTULearn session must be fresh |
+
+Cookie mode is still available (`python scripts/setup.py --auth cookies --browser firefox`) if it
+suits your machine. Either way, session cookies and Zoom passcodes are only held in memory: they
+are never printed, logged, or written to the manifest. The `.auth/` folder does hold your browser
+sign-in, like any browser profile: keep it private and do not sync or share it.
+
+## Checking the setup
+
+```bash
+python scripts/ntu.py doctor          # table with a fix for every problem
+python scripts/ntu.py doctor --json   # the same for agents
+```
+
+It checks Python and packages, that the save folder is writable, that NTULearn, Kaltura and Zoom
+are reachable (an agent sandbox may block the network), that the bundled browser can start, that
+you are signed in, and on Windows whether deep course folders would exceed the 260-character path
+limit. Over-long file names are shortened automatically; choosing a short save folder such as
+`C:\NTU` keeps names intact.
+
+**Linux** only: Chromium needs some system libraries; install them once with
+`sudo .venv/bin/python -m playwright install-deps chromium`.
+
+## Using it from an agent
+
+Point Claude Code, Codex or another agent at this folder (or install it as a skill) and ask it to
+download or update your courses. [SKILL.md](SKILL.md) tells the agent to ask you where files
+should go and how to sign in, to leave the one interactive step (signing in) to you, and how to
+read each failure. The agent only needs: network access, write access to the save folder, and
+permission to start a browser.
 
 ## Configuration
 
-Nothing machine-specific is hardcoded. Every path and model resolves through
-`scripts/python/skill_config.py`, first hit wins:
-
-1. an environment variable (`NTU_WORKSPACE_ROOT`, `NTU_TRANSCRIBE_PYTHON`, `NTU_TRANSLATION_MODEL`, …)
-2. the config file written by `setup_skill.py --save` — `~/.config/ntu-learn-downloader/config.json`
-3. a portable default derived from the current working directory
-
-Inspect what resolved:
-
-```bash
-python scripts/python/skill_config.py                    # everything, as JSON
-python scripts/python/skill_config.py transcribe_python  # one value
-```
-
-| Key | Default |
-|---|---|
-| `workspace_root` | current working directory |
-| `courses_dir` | `<workspace>/learn` |
-| `glossary_dir` | `<workspace>/data/glossaries` |
-| `log_dir` | `<workspace>/log` |
-| `asr_model` | `Qwen/Qwen3-ASR-1.7B` (+ `Qwen/Qwen3-ForcedAligner-0.6B`) |
-| `whisper_model` | `mlx-community/whisper-large-v3-mlx` (fallback engine) |
-| `translation_model` | `mlx-community/Hy-MT2-7B-4bit` |
-| `course_code_pattern` | `[A-Z]{2}\d{4}` — change it for other institutions' course numbering |
-
-### Course glossaries
-
-Course-specific terminology lives in one place only: a glossary JSON per course. Both ASR
-engines read it — Qwen3-ASR as its vocabulary bias, Whisper as its `initial_prompt` — so
-adding a course never means editing code.
-
-```bash
-python scripts/python/build_course_glossary.py AB1234
-python scripts/python/build_course_glossary.py AB1234 --add "scikit-learn,Kaltura"
-python scripts/python/build_course_glossary.py AB1234 --context "Lecture on applied ML."
-```
-
-Terms are extracted from the course's slide PDFs and normalised by an LLM CLI (by default
-`claude -p`; set `glossary_normaliser_cmd` to any stdin→stdout command) because ASR bias only
-works when spellings are exactly right: `scikit-learn` biases correctly, `Scikit Learn` does
-not. No such CLI? Use `--no-pdf` and add terms with `--add`. See
-[examples/glossary.example.json](examples/glossary.example.json).
+Settings live in `~/.config/ntu-learn-downloader/config.json` (Windows:
+`%APPDATA%\ntu-learn-downloader\config.json`), written by `setup.py` and `ntu.py courses`.
+Environment variables override them for one run: `NTU_WORKSPACE`, `NTU_AUTH_MODE`, `NTU_BROWSER`,
+`NTU_PROFILE_DIR`, and `NTU_CONFIG` for the config file's location.
 
 ## Layout
 
 ```text
-SKILL.md                  # the agent-facing instruction set
-scripts/
-  setup_skill.py          # first-run setup + health check
-  download_media_gallery.py
-  python/
-    skill_config.py       # all path/model resolution
-    build_course_glossary.py
-    download_ntulearn_*.py
-    transcribe_*.py
-    translation_pipeline/
-references/               # API details, translation pipeline design, quality gates
-examples/
-requirements-*.txt        # one per stage; they are intentionally separate venvs
+SKILL.md              instructions for agents
+scripts/setup.py      one-time setup (standard library only)
+scripts/ntu.py        doctor | login | courses | update
+scripts/ntu_dl/       auth, blackboard, files, videos, zoom, pages, manifest, doctor
+references/workflow.md  API and download details, troubleshooting
+tests/                offline unit tests (python -m unittest discover tests)
 ```
-
-Stages are separate virtualenvs on purpose: `mlx-qwen3-asr` pins versions that conflict with
-`mlx-whisper`/`mlx-lm`, and the download stage needs neither.
 
 ## Scope and responsible use
 
-This is a personal archiving tool: it downloads material from courses **you are already
-enrolled in and can already access**, using your own browser session. It circumvents no
-access control and stores no credentials.
-
-You remain responsible for complying with your institution's acceptable-use policy and with
-copyright. Lecture recordings, slides and generated transcripts are the copyright of their
-authors — keep them for your own study, and do not redistribute them. `.gitignore` excludes
-`learn/` and `data/glossaries/` so course content and slide-derived glossaries cannot be
+A personal archiving tool: it downloads material from courses **you are enrolled in and can
+already open**, with your own sign-in. It circumvents no access control. Lecture recordings and
+slides are the copyright of their authors; keep them for your own study and do not redistribute
+them. `.gitignore` excludes `learn/` and `.auth/` so course content and your sign-in cannot be
 committed by accident.
 
-Not affiliated with, endorsed by, or supported by NTU, Blackboard, or Kaltura.
+Not affiliated with, endorsed by, or supported by NTU, Blackboard, Kaltura or Zoom.
 
-## Status
+## History
 
-Extracted from a personal workspace and released as-is, so expect rough edges outside the
-paths its author uses. The topic-organized Markdown notes flow
-(`build_video_learning_assets.py` and the worker protocol in `references/`) is **paused** and
-not reconciled with the current subtitle pipeline — the code and docs are kept for whenever it
-resumes. Issues and PRs welcome.
+Version 0.1 also transcribed recordings and produced bilingual subtitles on Apple Silicon. That
+part was removed to keep the tool small and cross-platform; it remains at tag
+[`v0.1-with-subtitles`](https://github.com/xiaoxiangtao/ntu-learn-downloader/tree/v0.1-with-subtitles).
 
 ## License
 
