@@ -1,5 +1,0 @@
-# Default ASR engine, kept in its own virtualenv because mlx-qwen3-asr pins
-# versions that conflict with mlx-whisper/mlx-lm in the transcribe stage.
-# Apple Silicon only.
-mlx-qwen3-asr
-numpy
