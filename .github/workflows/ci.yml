@@ -15,7 +15,8 @@ jobs:
     env:
       NTU_CONFIG: ${{ github.workspace }}/ci-config.json
       PYTHONUTF8: "1"
-      VENV_PY: ${{ runner.os == 'Windows' && '.venv\Scripts\python.exe' || '.venv/bin/python' }}
+      # the runner context is not available at job level, so pick the path from the matrix
+      VENV_PY: ${{ matrix.os == 'windows-latest' && '.venv\Scripts\python.exe' || '.venv/bin/python' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,6 +55,7 @@ jobs:
           required = ["Python >= 3.10", "Config file", "Python packages", "Workspace writable", "Sign-in profile folder",
                       "Network ntulearn.ntu.edu.sg", "Playwright Chromium"]
           bad = [n for n in required if rows.get(n, {}).get("status") != "ok"]
-          expected_exit = 1  # "Courses selected" is missing on a fresh install
-          if bad or rows.get("Courses selected", {}).get("status") != "missing" or out.returncode != expected_exit:
-              sys.exit(f"unexpected doctor result: bad={bad} exit={out.returncode}")
+          missing = {n for n, r in rows.items() if r["status"] == "missing"}
+          # A fresh install has exactly one gap: no course selected yet (exit code 1).
+          if bad or missing != {"Courses selected"} or out.returncode != 1:
+              sys.exit(f"unexpected doctor result: bad={bad} missing={sorted(missing)} exit={out.returncode}")

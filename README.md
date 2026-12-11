@@ -86,8 +86,17 @@ limit. Over-long file names are shortened automatically; choosing a short save f
 Point Claude Code, Codex or another agent at this folder (or install it as a skill) and ask it to
 download or update your courses. [SKILL.md](SKILL.md) tells the agent to ask you where files
 should go and how to sign in, to leave the one interactive step (signing in) to you, and how to
-read each failure. The agent only needs: network access, write access to the save folder, and
-permission to start a browser.
+read each failure. What the agent needs:
+
+- **Network**: `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, `*.zoom.us`, Kaltura's CDN, and PyPI
+  plus Playwright's download host during setup.
+- **Write access**: this folder (for `.venv/`), the config file (below), the save folder
+  (`learn/`, `log/`, `.auth/`, or wherever `NTU_PROFILE_DIR` points), and Playwright's browser cache.
+- **Starting a browser** (headless for downloads, visible for `login`). In cookie mode it also reads
+  your chosen browser's profile, which on macOS needs Full Disk Access.
+
+Sign in and download on the same machine and user account: the sign-in lives in that machine's
+save folder.
 
 ## Configuration
 

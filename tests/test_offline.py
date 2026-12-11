@@ -131,6 +131,29 @@ class Collisions(unittest.TestCase):
         self.assertFalse(zoom.is_zoom("http://ntu-sg.zoom.us/rec/share/abc"))
 
 
+class Ownership(unittest.TestCase):
+    def test_path_shared_by_two_old_entries_is_trusted_for_neither(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d)
+            (ws / "c").mkdir()
+            (ws / "c" / "Lab.ipynb").write_text("x")
+            old = [{"content_id": "_1_1", "file_name": "Lab.ipynb", "local_path": "c/Lab.ipynb"},
+                   {"content_id": "_2_1", "file_name": "Lab.ipynb", "local_path": "c/Lab.ipynb"}]
+            owned = manifest.owners(old, files.key, ws)
+            self.assertIsNone(manifest.local_file(old[0], ws, owned, files.key(old[0])))
+            new = manifest.claim(ws / "c" / "Lab.ipynb", files.key(old[0]), "1_1", owned)
+            self.assertEqual(new.name, "Lab (1_1).ipynb")
+
+    def test_keyless_old_entries_are_kept(self):
+        old = [{"note": "hand-written A"}, {"note": "hand-written B"}, {"content_id": "x", "file_name": "f", "status": "cached"}]
+        merged = manifest.merge(old, [], files.key)
+        self.assertEqual(sum("note" in e for e in merged), 2)
+
+    def test_old_zoom_passcodes_and_queries_are_dropped(self):
+        cleaned = zoom._clean([{"share_url": "https://ntu-sg.zoom.us/rec/share/a?pwd=S", "passcode": "S", "title": "W1"}])
+        self.assertEqual(cleaned, [{"share_url": "https://ntu-sg.zoom.us/rec/share/a", "title": "W1"}])
+
+
 class CookieErrors(unittest.TestCase):
     def _load_with(self, exc, platform="darwin", windows=False):
         fake = types.SimpleNamespace(chrome=mock.Mock(side_effect=exc))
