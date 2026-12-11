@@ -19,8 +19,9 @@ python scripts/ntu.py update [--course CODE ...] [--only files,videos,gallery,zo
 
 ## 1. First run: initialise with the user
 
-Start with `python scripts/ntu.py doctor --json --skip-login`. If it reports missing packages or
-no config, run setup. **Ask the user these two questions first; do not choose for them:**
+Start with `python scripts/ntu.py doctor --json --skip-login`. If the `Config file` row is
+`missing` or `warn` (absent or unreadable) or packages are missing, run setup; every row's `fix`
+field says exactly what to run. **Ask the user these two questions first; do not choose for them:**
 
 1. **Where should course material go?** Suggest `~/NTU` (Windows: `C:\NTU`; a short path avoids
    the 260-character limit). Files land in `<workspace>/learn/<course>/`, logs in `<workspace>/log/`.
@@ -42,8 +43,10 @@ this point). It never installs into an existing Python or conda environment and 
 What the tool reads and writes, so you can request the right permissions: `<skill_dir>/.venv`,
 the config file (`%APPDATA%\ntu-learn-downloader\config.json` on Windows,
 `~/.config/ntu-learn-downloader/config.json` elsewhere), the workspace (`learn/`, `log/`, and
-`.auth/` for the sign-in profile), and Playwright's browser cache. Network: `ntulearn.ntu.edu.sg`,
-`ntulearnv1.ntu.edu.sg`, `*.zoom.us`, Kaltura's CDN, PyPI during setup. Cookie mode additionally
+`.auth/` for the sign-in profile, or the folder `NTU_PROFILE_DIR`/`profile_dir` points to), and
+Playwright's browser cache. Network: `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, `*.zoom.us`,
+Kaltura's CDN, the sign-in hosts `login.microsoftonline.com` and `sts.ntu.edu.sg`, and PyPI plus
+Playwright's download host during setup. Cookie mode additionally
 reads the chosen browser's profile.
 
 **Profile mode: signing in needs the user, not you.** `python scripts/ntu.py login` opens a visible

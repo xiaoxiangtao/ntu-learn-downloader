@@ -81,7 +81,12 @@ recordings: only the first is downloaded (logged as a warning). Passcodes are ne
    `share_url`) instead of replacing arrays: extra fields survive, entries whose `status` starts
    with `deleted` are never touched or re-downloaded, entries no longer listed online get
    `"online": false`;
-3. writes atomically after every step, so an interrupted run loses at most the current step.
+3. writes atomically (through an exclusively created `.ntu-*.tmp` file) after every step, so an
+   interrupted run loses at most the current step.
+
+Zoom passcodes and `?pwd=` queries that v0.1 stored are removed when a manifest is loaded, before
+the backup is written. `local_path` is stored relative to the workspace, or absolute for an archive
+outside it (a v0.1 `courses_dir`).
 
 Two resources that would get the same name in the same folder (or a file named like one of the
 tool's own entries at the course root) get their id appended, e.g. `Lab (2717_1).ipynb`; the path

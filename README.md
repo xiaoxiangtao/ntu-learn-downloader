@@ -88,8 +88,9 @@ download or update your courses. [SKILL.md](SKILL.md) tells the agent to ask you
 should go and how to sign in, to leave the one interactive step (signing in) to you, and how to
 read each failure. What the agent needs:
 
-- **Network**: `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, `*.zoom.us`, Kaltura's CDN, and PyPI
-  plus Playwright's download host during setup.
+- **Network**: `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, `*.zoom.us`, Kaltura's CDN, the NTU
+  sign-in hosts `login.microsoftonline.com` and `sts.ntu.edu.sg`, and PyPI plus Playwright's
+  download host during setup.
 - **Write access**: this folder (for `.venv/`), the config file (below), the save folder
   (`learn/`, `log/`, `.auth/`, or wherever `NTU_PROFILE_DIR` points), and Playwright's browser cache.
 - **Starting a browser** (headless for downloads, visible for `login`). In cookie mode it also reads
