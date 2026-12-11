@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      NTU_CONFIG: ${{ github.workspace }}/ci-config.json
+      PYTHONUTF8: "1"
+      VENV_PY: ${{ runner.os == 'Windows' && '.venv\Scripts\python.exe' || '.venv/bin/python' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Setup exactly as a user would run it (venv, packages, Playwright Chromium)
+        run: python scripts/setup.py --workspace "${{ runner.temp }}/ntu" --auth profile --yes
+      - name: Linux only - Chromium system libraries (documented in README)
+        if: runner.os == 'Linux'
+        run: sudo ${{ env.VENV_PY }} -m playwright install-deps chromium
+      - name: Unit tests (on Windows these also write real long paths)
+        run: ${{ env.VENV_PY }} -m unittest discover tests -v
+      - name: Persistent sign-in profile can be created and reopened (what `login` and `update` rely on)
+        shell: python
+        run: |
+          import subprocess, sys, os
+          code = """
+          import sys
+          from playwright.sync_api import sync_playwright
+          for _ in range(2):
+              with sync_playwright() as p:
+                  ctx = p.chromium.launch_persistent_context(sys.argv[1], channel="chromium", headless=True)
+                  ctx.new_page().goto("about:blank")
+                  ctx.close()
+          print("profile ok")
+          """
+          venv_py = os.environ["VENV_PY"]
+          sys.exit(subprocess.run([venv_py, "-c", code.replace("\n          ", "\n"), os.path.join(os.environ["RUNNER_TEMP"], "ntu", ".auth", "browser-profile")]).returncode)
+      - name: Doctor without login - everything but course selection must pass
+        shell: python
+        run: |
+          import json, subprocess, sys
+          out = subprocess.run([sys.executable, "scripts/ntu.py", "doctor", "--skip-login", "--json"], capture_output=True, text=True)
+          print(out.stdout, out.stderr)
+          rows = {r["name"]: r for r in json.loads(out.stdout)}
+          required = ["Python >= 3.10", "Config file", "Python packages", "Workspace writable", "Sign-in profile folder",
+                      "Network ntulearn.ntu.edu.sg", "Playwright Chromium"]
+          bad = [n for n in required if rows.get(n, {}).get("status") != "ok"]
+          expected_exit = 1  # "Courses selected" is missing on a fresh install
+          if bad or rows.get("Courses selected", {}).get("status") != "missing" or out.returncode != expected_exit:
+              sys.exit(f"unexpected doctor result: bad={bad} exit={out.returncode}")
