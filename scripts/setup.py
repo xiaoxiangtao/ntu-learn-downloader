@@ -10,6 +10,7 @@ are needed. Run it again at any time to change a setting or repair the install.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import venv
@@ -60,7 +61,7 @@ def main() -> int:
     interactive = sys.stdin.isatty() and not args.yes
 
     current = config.load()
-    previous = current.get("workspace") or current.get("workspace_root")  # workspace_root: v0.1 config
+    previous = current.get("workspace") or current.get("workspace_root") or os.environ.get("NTU_WORKSPACE_ROOT")  # v0.1 names
     workspace = args.workspace or ask("Where should course material go?", previous or str(Path.home() / "NTU"), interactive)
     if previous and Path(workspace).expanduser().resolve() != Path(previous).expanduser().resolve():
         print(f"Note: your existing archive is under {previous}; courses already downloaded there will not be seen from the new folder.")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -21,22 +21,37 @@ def load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def backup(path: Path) -> Path | None:
+def backup(path: Path, data: dict) -> Path | None:
+    """Back up the manifest as loaded (already cleaned of credentials by the caller)."""
     if not path.exists():
         return None
     folder = path.parent / ".manifest-backups"
     folder.mkdir(exist_ok=True)
     target = folder / f"course_manifest.{time.strftime('%Y%m%d-%H%M%S')}.json"
-    shutil.copy2(path, target)
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     for old in sorted(folder.glob("course_manifest.*.json"))[:-KEEP_BACKUPS]:
         old.unlink()
     return target
 
 
 def save(path: Path, data: dict) -> None:
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_atomically(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def temp_beside(path: Path) -> Path:
+    """An exclusively created, hidden temporary file in the target's folder (same file system, never an existing file)."""
+    fd, name = tempfile.mkstemp(prefix=".ntu-", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    return Path(name)
+
+
+def replace_atomically(path: Path, content: bytes) -> None:
+    tmp = temp_beside(path)
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def is_deleted(entry: dict | None) -> bool:
@@ -75,7 +90,7 @@ def owners(entries: list[dict], ident, workspace: Path) -> dict[str, set]:
     found: dict[str, set] = {}
     for e in entries:
         if e.get("local_path") and ident(e):
-            found.setdefault(str(_abs(e["local_path"], workspace)).lower(), set()).add(ident(e))
+            found.setdefault(str(_abs(e["local_path"], workspace).resolve()).lower(), set()).add(ident(e))
     return found
 
 
@@ -85,7 +100,7 @@ def local_file(entry: dict | None, workspace: Path, owned: dict[str, set], ident
     if not entry or not entry.get("local_path"):
         return None
     path = _abs(entry["local_path"], workspace)
-    if owned.get(str(path).lower(), {ident}) != {ident}:
+    if owned.get(str(path.resolve()).lower(), {ident}) != {ident}:
         return None
     return path if path.is_file() and path.stat().st_size > 0 else None
 
@@ -93,11 +108,14 @@ def local_file(entry: dict | None, workspace: Path, owned: dict[str, set], ident
 def claim(path: Path, ident: str, tag: str, owned: dict[str, set]) -> Path:
     """A path for this resource: the natural one if free or already ours, else with `` (tag)`` appended.
     Checked after Windows shortening, so two long names can never collapse onto one file."""
-    candidate = config.fit_path(path)
-    if owned.get(str(candidate).lower(), {ident}) != {ident}:
-        candidate = config.fit_path(path.with_name(f"{path.stem} ({tag}){path.suffix}"))
-    owned[str(candidate).lower()] = {ident}
-    return candidate
+    candidates = [path, path.with_name(f"{path.stem} ({tag}){path.suffix}")]
+    candidates += [path.with_name(f"{path.stem} ({tag}-{n}){path.suffix}") for n in range(2, 100)]
+    for raw in candidates:
+        candidate = config.fit_path(raw)
+        if owned.get(str(candidate.resolve()).lower(), {ident}) == {ident}:
+            owned[str(candidate.resolve()).lower()] = {ident}
+            return candidate
+    raise OSError(f"no free file name for {path.name}")
 
 
 def existing(path: Path) -> Path | None:

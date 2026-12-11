@@ -85,9 +85,9 @@ class Manifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "course_manifest.json"
             manifest.save(path, {"files": []})
-            self.assertIsNotNone(manifest.backup(path))
+            self.assertIsNotNone(manifest.backup(path, {"files": []}))
             self.assertEqual(manifest.load(path), {"files": []})
-            self.assertFalse(path.with_suffix(".json.tmp").exists())
+            self.assertEqual([p.name for p in Path(d).glob(".ntu-*")], [])
 
 
 class Discovery(unittest.TestCase):
@@ -144,10 +144,26 @@ class Ownership(unittest.TestCase):
             new = manifest.claim(ws / "c" / "Lab.ipynb", files.key(old[0]), "1_1", owned)
             self.assertEqual(new.name, "Lab (1_1).ipynb")
 
+    def test_several_same_name_attachments_in_one_page_all_get_distinct_paths(self):
+        owned, paths = {}, set()
+        for name in ("Lab+A.pdf", "Lab@A.pdf", "Lab#A.pdf"):
+            meta = {"content_id": "_5_1", "file_name": name, "title": name, "folder": ""}
+            paths.add(files._target(Path("c"), meta, owned))
+        self.assertEqual(len(paths), 3)
+
+    def test_archive_outside_workspace_is_stored_absolute(self):
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as archive, \
+                mock.patch.dict(os.environ, {"NTU_WORKSPACE": ws}):
+            inside, outside = Path(ws) / "learn" / "a.pdf", Path(archive) / "a.pdf"
+            self.assertEqual(config.stored_path(inside), str(Path("learn") / "a.pdf"))
+            self.assertEqual(config.stored_path(outside), str(outside.resolve()))
+
     def test_keyless_old_entries_are_kept(self):
-        old = [{"note": "hand-written A"}, {"note": "hand-written B"}, {"content_id": "x", "file_name": "f", "status": "cached"}]
+        old = [{"note": "hand-written A"}, {"file_name": "slides.pdf", "folder": "W1", "status": "deleted_by_me"},
+               {"file_name": "slides.pdf", "folder": "W2"}, {"content_id": "x", "file_name": "f", "status": "cached"}]
         merged = manifest.merge(old, [], files.key)
-        self.assertEqual(sum("note" in e for e in merged), 2)
+        self.assertEqual(len(merged), 4)
+        self.assertIn("deleted_by_me", [e.get("status") for e in merged])
 
     def test_old_zoom_passcodes_and_queries_are_dropped(self):
         cleaned = zoom._clean([{"share_url": "https://ntu-sg.zoom.us/rec/share/a?pwd=S", "passcode": "S", "title": "W1"}])

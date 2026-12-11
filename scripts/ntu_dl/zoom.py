@@ -86,7 +86,7 @@ def _download(context, mp4_url: str, target: Path) -> int:
     for c in context.cookies():
         if c["domain"].lstrip(".") == "zoom.us" or c["domain"].endswith(".zoom.us"):
             session.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"], secure=c.get("secure", False))
-    part = target.with_name(target.name + ".part")
+    part = manifest.temp_beside(target)
     with session.get(mp4_url, headers={"User-Agent": auth.UA, "Referer": "https://ntu-sg.zoom.us/"}, stream=True, timeout=60) as r:
         r.raise_for_status()
         if r.headers.get("Content-Type", "").lower().startswith(("text/", "application/json")):
@@ -133,7 +133,7 @@ def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
                                     link["share_url"], tag, owned)
             path = manifest.existing(target)
         if path:
-            results.append({**link, "status": "cached", "local_path": str(path.relative_to(workspace))})
+            results.append({**link, "status": "cached", "local_path": config.stored_path(path)})
             counts["cached"] += 1
             continue
         try:
@@ -148,7 +148,7 @@ def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
             counts["failed"] += 1
             continue
         LOG.info("Downloaded Zoom recording %s bytes=%d", target.name, size)
-        results.append({**link, "status": "downloaded", "local_path": str(target.relative_to(workspace)), "bytes": size})
+        results.append({**link, "status": "downloaded", "local_path": config.stored_path(target), "bytes": size})
         counts["new"] += 1
     data["zoom_recordings"] = manifest.merge(old_entries, results, ident)
     return counts

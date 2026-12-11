@@ -104,8 +104,11 @@ def cmd_update(args) -> int:
                 course_dir = config.courses_dir() / config.folder_name(course["label"])
                 course_dir.mkdir(parents=True, exist_ok=True)
                 path = course_dir / "course_manifest.json"
-                manifest.backup(path)
-                data = {**manifest.load(path), "course_id": course["id"], "course_label": course["label"]}
+                data = manifest.load(path)
+                if data.get("zoom_recordings"):  # v0.1 stored passcodes: clean before anything, backups included
+                    data["zoom_recordings"] = zoom._clean(data["zoom_recordings"])
+                manifest.backup(path, data)
+                data.update(course_id=course["id"], course_label=course["label"])
                 items = blackboard.walk(session, course["id"])
             except Exception as exc:  # e.g. 403/404 after leaving a course: report it, carry on with the others
                 problems.append(f"{course['code']}: could not read the course ({config.redact(exc)[:160]})")

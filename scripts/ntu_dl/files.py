@@ -16,7 +16,7 @@ LOG = logging.getLogger("files")
 
 
 def key(entry: dict) -> str | None:
-    if not entry.get("content_id") and not entry.get("file_name"):
+    if not entry.get("content_id") or not entry.get("file_name"):  # cannot be matched reliably: kept as is
         return None
     return f"{entry.get('content_id')}|{entry.get('file_name')}"
 
@@ -76,7 +76,7 @@ def _get(session, url: str):
         response = session.get(url, timeout=180, stream=True, allow_redirects=False)
         if not response.is_redirect:
             return response
-        url = urljoin(url, response.headers["Location"])
+        url = urljoin(response.url, session.get_redirect_target(response))  # decoded like requests' own redirects
         response.close()
     raise RuntimeError("too many redirects")
 
@@ -95,7 +95,7 @@ def _download(session, url: str, target: Path, root: Path, file_name: str) -> in
     if "/bbcswebdav/" in url and "xythos-download=true" not in url:
         url += ("&" if "?" in url else "?") + "xythos-download=true"
     _make_parent(target.parent, root)
-    part = target.with_name(target.name + ".part")
+    part = manifest.temp_beside(target)
     with _get(session, url) as response:
         response.raise_for_status()
         _check_response(response, file_name)
@@ -133,7 +133,7 @@ def sync(session, items: list[dict], course_dir: Path, data: dict) -> dict:
             target = _target(course_dir, meta, owned)
             path = manifest.existing(target)
         if path:
-            results.append({**meta, "status": "cached", "bytes": path.stat().st_size, "local_path": str(path.relative_to(workspace))})
+            results.append({**meta, "status": "cached", "bytes": path.stat().st_size, "local_path": config.stored_path(path)})
             counts["cached"] += 1
             continue
         if not meta.get("url"):
@@ -151,8 +151,8 @@ def sync(session, items: list[dict], course_dir: Path, data: dict) -> dict:
             results.append({**meta, "status": "failed", "error": error})
             counts["failed"] += 1
             continue
-        LOG.info("Downloaded %s bytes=%d", target.relative_to(workspace), size)
-        results.append({**meta, "status": "downloaded", "bytes": size, "local_path": str(target.relative_to(workspace))})
+        LOG.info("Downloaded %s bytes=%d", config.stored_path(target), size)
+        results.append({**meta, "status": "downloaded", "bytes": size, "local_path": config.stored_path(target)})
         counts["new"] += 1
     data["files"] = manifest.merge(data.get("files", []), results, key)
     return counts

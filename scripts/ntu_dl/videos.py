@@ -100,7 +100,7 @@ def _fetch(context, entry: dict, page_url: str, target: Path, workspace: Path) -
         LOG.error("Video failed title=%s error=%s", entry["title"], error)
         return {**entry, "status": "failed_download", "error": error}
     LOG.info("Downloaded video %s bytes=%d", target.name, target.stat().st_size)
-    return {**entry, "status": "downloaded", "local_path": str(target.relative_to(workspace)), "bytes": target.stat().st_size}
+    return {**entry, "status": "downloaded", "local_path": config.stored_path(target), "bytes": target.stat().st_size}
 
 
 def _sync_one(context, entry: dict, ident: str, old: dict | None, folder: Path, page_url: str, owned: dict, workspace: Path) -> dict:
@@ -109,7 +109,7 @@ def _sync_one(context, entry: dict, ident: str, old: dict | None, folder: Path, 
         target = manifest.claim(folder / f"{config.safe_name(entry['title'], 'video')}.mp4", ident, config.safe_name(ident), owned)
         path = manifest.existing(target)
     if path:
-        return {**entry, "status": "cached", "local_path": str(path.relative_to(workspace)), "bytes": path.stat().st_size}
+        return {**entry, "status": "cached", "local_path": config.stored_path(path), "bytes": path.stat().st_size}
     return _fetch(context, entry, page_url, target, workspace)
 
 

@@ -84,6 +84,15 @@ def courses() -> list[dict]:
     return load().get("courses", [])
 
 
+def stored_path(path: Path) -> str:
+    """How a file is recorded in a manifest: relative to the workspace when inside it, absolute otherwise
+    (a v0.1 courses_dir may live elsewhere)."""
+    try:
+        return str(path.resolve().relative_to(workspace()))
+    except ValueError:
+        return str(path.resolve())
+
+
 def venv_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if WINDOWS else "bin/python")
 
@@ -100,7 +109,7 @@ def safe_name(value: str, fallback: str = "unnamed") -> str:
 
 
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
-TEMP_SUFFIX_ROOM = 16  # downloads go through "<name>.part" / ".download.mp4" / ".remux.mp4" first
+TEMP_SUFFIX_ROOM = 16  # headroom so short temporary siblings (.ntu-XXXX.tmp, .ntu-XXXX/) also fit
 
 
 def fit_path(target: Path) -> Path:
