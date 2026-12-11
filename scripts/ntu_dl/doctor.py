@@ -68,7 +68,9 @@ def check_profile_dir() -> dict:
             pass
         return row("Sign-in profile folder", OK, str(directory))
     except OSError as exc:
-        return row("Sign-in profile folder", MISSING, f"{directory}: {exc}", "Choose a writable workspace: python scripts/setup.py --workspace <PATH>")
+        fix = ("Fix the folder in NTU_PROFILE_DIR / profile_dir, or remove that setting" if config.get("profile_dir")
+               else "Choose a writable workspace: python scripts/setup.py --workspace <PATH>")
+        return row("Sign-in profile folder", MISSING, f"{directory}: {exc}", fix)
 
 
 def check_workspace() -> list[dict]:

@@ -39,7 +39,7 @@ def load() -> dict:
     path = config_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers bad JSON and bad UTF-8
         print(f"[config] ignoring unreadable {path}: {exc}", file=sys.stderr)
         return {}
     return data if isinstance(data, dict) else {}
@@ -67,7 +67,9 @@ def workspace() -> Path:
 
 
 def courses_dir() -> Path:
-    return workspace() / "learn"
+    # v0.1 allowed a custom courses_dir; honour it so an existing archive keeps being updated in place.
+    legacy = os.environ.get("NTU_COURSES_DIR") or load().get("courses_dir")
+    return Path(legacy).expanduser() if legacy else workspace() / "learn"
 
 
 def log_dir() -> Path:

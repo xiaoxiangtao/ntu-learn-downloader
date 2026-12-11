@@ -60,7 +60,10 @@ def main() -> int:
     interactive = sys.stdin.isatty() and not args.yes
 
     current = config.load()
-    workspace = args.workspace or ask("Where should course material go?", current.get("workspace") or str(Path.home() / "NTU"), interactive)
+    previous = current.get("workspace") or current.get("workspace_root")  # workspace_root: v0.1 config
+    workspace = args.workspace or ask("Where should course material go?", previous or str(Path.home() / "NTU"), interactive)
+    if previous and Path(workspace).expanduser().resolve() != Path(previous).expanduser().resolve():
+        print(f"Note: your existing archive is under {previous}; courses already downloaded there will not be seen from the new folder.")
     if interactive and not args.auth:
         print("How should the downloader sign in to NTULearn?")
         for mode, text in AUTH_HELP.items():

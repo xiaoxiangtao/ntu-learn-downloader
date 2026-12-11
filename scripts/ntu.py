@@ -57,19 +57,22 @@ def cmd_login(args) -> int:
 def cmd_courses(args) -> int:
     from ntu_dl import auth, blackboard
     selected = {c["id"]: c for c in config.courses()}
-    if args.remove:  # works offline and for courses you are no longer enrolled in
-        for c in find_courses(args.remove, list(selected.values())):
+    removing = find_courses(args.remove or [], list(selected.values()))  # local list: works offline and after un-enrolling
+    if args.remove and not args.add:
+        for c in removing:
             selected.pop(c["id"], None)
         config.save(courses=list(selected.values()))
-        if not args.add:
-            print(f"{len(selected)} course(s) selected: {', '.join(c['code'] for c in selected.values()) or 'none'}")
-            return 0
+        print(f"{len(selected)} course(s) selected: {', '.join(c['code'] for c in selected.values()) or 'none'}")
+        return 0
     with auth.browser_context() as context:
         user = auth.require_login(context)
         available = blackboard.my_courses(auth.requests_session(context), user["id"])
-    for c in find_courses(args.add or [], available):
+    adding = find_courses(args.add or [], available)
+    for c in removing:
+        selected.pop(c["id"], None)
+    for c in adding:
         selected[c["id"]] = {"id": c["id"], "code": c["code"], "label": c["label"]}
-    if args.add:
+    if args.add or args.remove:  # saved once, only after both lists resolved
         config.save(courses=list(selected.values()))
     for c in sorted(available, key=lambda c: c["code"] or ""):
         print(f"  {'[x]' if c['id'] in selected else '[ ]'} {c['code']:<16} {c['id']:<14} {c['label']}"
@@ -89,20 +92,20 @@ def cmd_update(args) -> int:
         courses = find_courses(args.course, courses)
     if not courses:
         sys.exit("No courses selected. Run `python scripts/ntu.py courses` and add some with --add.")
-    if args.gallery_url and len(courses) != 1:
+    if args.gallery_url and (not args.course or len(courses) != 1):
         sys.exit("--gallery-url belongs to one course: also pass --course <CODE>.")
     summary, problems = [], []
     with auth.browser_context() as context:
         auth.require_login(context)
         session = auth.requests_session(context)
         for course in courses:
-            course_dir = config.courses_dir() / config.folder_name(course["label"])
-            course_dir.mkdir(parents=True, exist_ok=True)
-            path = course_dir / "course_manifest.json"
-            manifest.backup(path)
-            data = {**manifest.load(path), "course_id": course["id"], "course_label": course["label"]}
             result = {"course": course["code"]}
             try:
+                course_dir = config.courses_dir() / config.folder_name(course["label"])
+                course_dir.mkdir(parents=True, exist_ok=True)
+                path = course_dir / "course_manifest.json"
+                manifest.backup(path)
+                data = {**manifest.load(path), "course_id": course["id"], "course_label": course["label"]}
                 items = blackboard.walk(session, course["id"])
             except Exception as exc:  # e.g. 403/404 after leaving a course: report it, carry on with the others
                 problems.append(f"{course['code']}: could not read the course ({config.redact(exc)[:160]})")

@@ -12,6 +12,8 @@ import shutil
 import time
 from pathlib import Path
 
+from . import config
+
 KEEP_BACKUPS = 10
 
 
@@ -46,7 +48,9 @@ def index(entries: list[dict], key) -> dict:
 
 
 def merge(old: list[dict], new: list[dict], key) -> list[dict]:
-    """Update old entries with new results, keep old ones no longer listed online, preserve deletions."""
+    """Update old entries with new results, keep old ones no longer listed online, preserve deletions.
+    Old entries without a usable key cannot be matched and are kept exactly as they are."""
+    keyless = [e for e in old if not key(e)]
     merged = index(old, key)
     for entry in new:
         k = key(entry)
@@ -58,13 +62,43 @@ def merge(old: list[dict], new: list[dict], key) -> list[dict]:
     for k, entry in merged.items():
         if k not in listed and entry.get("online", True) and not is_deleted(entry):
             entry["online"] = False
-    return list(merged.values())
+    return list(merged.values()) + keyless
 
 
-def local_file(entry: dict | None, workspace: Path) -> Path | None:
-    """The entry's file if it still exists on disk (local_path is stored relative to the workspace)."""
+def _abs(local_path: str, workspace: Path) -> Path:
+    path = Path(local_path)
+    return path if path.is_absolute() else workspace / path
+
+
+def owners(entries: list[dict], ident, workspace: Path) -> dict[str, set]:
+    """Which resource ids each recorded file path belongs to (case-insensitive, as on Windows/macOS)."""
+    found: dict[str, set] = {}
+    for e in entries:
+        if e.get("local_path") and ident(e):
+            found.setdefault(str(_abs(e["local_path"], workspace)).lower(), set()).add(ident(e))
+    return found
+
+
+def local_file(entry: dict | None, workspace: Path, owned: dict[str, set], ident: str) -> Path | None:
+    """The entry's file, if it is a non-empty regular file that belongs to this resource alone.
+    A path two resources were (wrongly) given by an older version is trusted for neither."""
     if not entry or not entry.get("local_path"):
         return None
-    path = Path(entry["local_path"])
-    path = path if path.is_absolute() else workspace / path
-    return path if path.exists() and path.stat().st_size > 0 else None
+    path = _abs(entry["local_path"], workspace)
+    if owned.get(str(path).lower(), {ident}) != {ident}:
+        return None
+    return path if path.is_file() and path.stat().st_size > 0 else None
+
+
+def claim(path: Path, ident: str, tag: str, owned: dict[str, set]) -> Path:
+    """A path for this resource: the natural one if free or already ours, else with `` (tag)`` appended.
+    Checked after Windows shortening, so two long names can never collapse onto one file."""
+    candidate = config.fit_path(path)
+    if owned.get(str(candidate).lower(), {ident}) != {ident}:
+        candidate = config.fit_path(path.with_name(f"{path.stem} ({tag}){path.suffix}"))
+    owned[str(candidate).lower()] = {ident}
+    return candidate
+
+
+def existing(path: Path) -> Path | None:
+    return path if path.is_file() and path.stat().st_size > 0 else None

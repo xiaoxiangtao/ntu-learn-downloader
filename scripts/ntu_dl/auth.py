@@ -128,15 +128,18 @@ def zoom_signed_in(context) -> bool:
 def _silent_sso(context) -> dict | None:
     """Blackboard's own session cookie dies with the browser, but the Microsoft SSO cookie behind it
     lasts months, so opening NTULearn signs back in without MFA."""
-    page = context.new_page()
     try:
-        page.goto(NTU, wait_until="domcontentloaded", timeout=60000)
-        for _ in range(20):
-            page.wait_for_timeout(1500)
-            if user := whoami(context):
-                return user
-    finally:
-        page.close()
+        page = context.new_page()
+        try:
+            page.goto(NTU, wait_until="domcontentloaded", timeout=60000)
+            for _ in range(20):
+                page.wait_for_timeout(1500)
+                if user := whoami(context):
+                    return user
+        finally:
+            page.close()
+    except Exception:  # timeout or network error: fall through to the "please sign in" message
+        return None
     return None
 
 
@@ -180,19 +183,28 @@ def login(zoom: bool = False) -> dict:
                 raise AuthError(f"Not signed in to Zoom in {config.get('browser')}. Sign in at https://ntu-sg.zoom.us with NTU SSO and retry.")
             return user
     with browser_context(headless=False) as context:
-        page = context.pages[0] if context.pages else context.new_page()
-        if not whoami(context):
-            page.goto(NTU, wait_until="domcontentloaded")
-            print("A browser window has opened. Sign in to NTULearn there (NTU SSO / MFA); this waits up to 10 minutes.")
-            if not _wait_until(lambda: whoami(context), "NTULearn"):
-                raise AuthError("NTULearn sign-in was not completed.")
-        user = whoami(context)
-        print(f"NTULearn: signed in as {user.get('userName')}.")
-        if zoom and not zoom_signed_in(context):
-            zoom_page = context.new_page()
-            zoom_page.goto("https://ntu-sg.zoom.us/signin", wait_until="domcontentloaded")
-            print("Now sign in to Zoom in the new tab (choose SSO, domain ntu-sg).")
-            if not _wait_until(lambda: zoom_signed_in(context), "Zoom"):
-                raise AuthError("Zoom sign-in was not completed.")
-            print("Zoom: signed in.")
-        return user
+        try:
+            return _interactive_login(context, zoom)
+        except AuthError:
+            raise
+        except Exception as exc:  # e.g. NTULearn unreachable or the window was closed
+            raise AuthError(f"Sign-in could not be completed: {type(exc).__name__}: {config.redact(exc)[:160]}") from exc
+
+
+def _interactive_login(context, zoom: bool) -> dict:
+    page = context.pages[0] if context.pages else context.new_page()
+    if not whoami(context):
+        page.goto(NTU, wait_until="domcontentloaded")
+        print("A browser window has opened. Sign in to NTULearn there (NTU SSO / MFA); this waits up to 10 minutes.")
+        if not _wait_until(lambda: whoami(context), "NTULearn"):
+            raise AuthError("NTULearn sign-in was not completed.")
+    user = whoami(context)
+    print(f"NTULearn: signed in as {user.get('userName')}.")
+    if zoom and not zoom_signed_in(context):
+        zoom_page = context.new_page()
+        zoom_page.goto("https://ntu-sg.zoom.us/signin", wait_until="domcontentloaded")
+        print("Now sign in to Zoom in the new tab (choose SSO, domain ntu-sg).")
+        if not _wait_until(lambda: zoom_signed_in(context), "Zoom"):
+            raise AuthError("Zoom sign-in was not completed.")
+        print("Zoom: signed in.")
+    return user

@@ -7,6 +7,7 @@ streamed with the same cookies. Passcodes are used in memory only and never writ
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -21,10 +22,14 @@ ZOOM_PATH = re.compile(r"^/rec/(share|play)/")
 PASS_RE = re.compile(r"Passcode\s*[:：]\s*(\S+)", re.I)
 
 
-def is_zoom(url: str) -> bool:
+def on_zoom(url: str) -> bool:
     parsed = urlparse(url)
     host = parsed.hostname or ""
-    return parsed.scheme == "https" and (host == "zoom.us" or host.endswith(".zoom.us")) and bool(ZOOM_PATH.match(parsed.path))
+    return parsed.scheme == "https" and (host == "zoom.us" or host.endswith(".zoom.us"))
+
+
+def is_zoom(url: str) -> bool:
+    return on_zoom(url) and bool(ZOOM_PATH.match(urlparse(url).path))
 
 
 def links(items: list[dict]) -> list[dict]:
@@ -39,15 +44,21 @@ def links(items: list[dict]) -> list[dict]:
     return found
 
 
-def _capture_mp4(context, share_url: str, passcode: str | None) -> str:
+def _is_media(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and (parsed.hostname or "").endswith(".zoom.us") and parsed.path.endswith(".mp4") \
+        and (parsed.hostname or "").startswith("ssrweb")
+
+
+def _capture_mp4(context, open_url: str, share_url: str, passcode: str | None) -> str:
     page, urls = context.new_page(), []
-    page.on("request", lambda r: urls.append(r.url) if "ssrweb.zoom.us" in r.url and ".mp4?" in r.url else None)
+    page.on("request", lambda r: urls.append(r.url) if _is_media(r.url) else None)
     try:
-        page.goto(share_url, wait_until="networkidle", timeout=90000)
+        page.goto(open_url, wait_until="networkidle", timeout=90000)
         if "signin" in page.url:
             raise auth.AuthError("Zoom asked to sign in: run `python scripts/ntu.py login --zoom`.")
-        if not is_zoom("https://" + (urlparse(page.url).hostname or "") + "/rec/share/"):
-            raise RuntimeError("the share link left Zoom; not entering the passcode")
+        if not on_zoom(page.url):  # the page actually shown, scheme and host included
+            raise RuntimeError("the share link did not stay on an HTTPS Zoom page; not entering the passcode")
         box = page.locator("input[type=password]:visible")
         if box.count():
             if not passcode:
@@ -64,7 +75,10 @@ def _capture_mp4(context, share_url: str, passcode: str | None) -> str:
             LOG.warning("Share page lists several recordings; only the first is downloaded url=%s", share_url)
         return urls[0]
     finally:
-        page.close()
+        try:
+            page.close()
+        except Exception:
+            pass
 
 
 def _download(context, mp4_url: str, target: Path) -> int:
@@ -75,6 +89,8 @@ def _download(context, mp4_url: str, target: Path) -> int:
     part = target.with_name(target.name + ".part")
     with session.get(mp4_url, headers={"User-Agent": auth.UA, "Referer": "https://ntu-sg.zoom.us/"}, stream=True, timeout=60) as r:
         r.raise_for_status()
+        if r.headers.get("Content-Type", "").lower().startswith(("text/", "application/json")):
+            raise RuntimeError(f"Zoom returned {r.headers.get('Content-Type')} instead of a video")
         total, done = int(r.headers.get("Content-Length", 0)), 0
         with open(part, "wb") as handle:
             for chunk in r.iter_content(8 << 20):
@@ -87,28 +103,42 @@ def _download(context, mp4_url: str, target: Path) -> int:
     return done
 
 
+def _clean(entries: list[dict]) -> list[dict]:
+    """Older manifests stored the passcode and possibly a share URL with ?pwd=: never keep either."""
+    return [{**{k: v for k, v in e.items() if k != "passcode"}, "share_url": (e.get("share_url") or "").split("?")[0] or None}
+            for e in entries]
+
+
 def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
+    ident = lambda e: e.get("share_url")  # noqa: E731
+    old_entries = _clean(data.get("zoom_recordings", []))
     found, counts = links(items), {"new": 0, "cached": 0, "failed": 0}
     if not found:
-        if data.get("zoom_recordings"):  # every Zoom link was removed from the course
-            data["zoom_recordings"] = manifest.merge(data["zoom_recordings"], [], lambda e: e.get("share_url"))
+        if old_entries:  # every Zoom link was removed from the course
+            data["zoom_recordings"] = manifest.merge(old_entries, [], ident)
         return counts
     workspace, results = config.workspace(), []
-    previous = manifest.index(data.get("zoom_recordings", []), lambda e: e.get("share_url"))
+    previous = manifest.index(old_entries, ident)
+    owned = manifest.owners(old_entries, ident, workspace)
     for link in found:
         passcode, open_url = link.pop("_passcode"), link.pop("_open_url")
         link["has_passcode"] = bool(passcode)
         old = previous.get(link["share_url"])
         if manifest.is_deleted(old):
             continue
-        target = config.fit_path(course_dir / "zoom_recordings" / f"{config.safe_name(link['title'], 'zoom_recording')}.mp4")
-        if path := manifest.local_file(old, workspace) or (target if target.exists() and target.stat().st_size else None):
+        path = manifest.local_file(old, workspace, owned, link["share_url"])
+        if not path:
+            tag = hashlib.sha1(link["share_url"].encode()).hexdigest()[:8]
+            target = manifest.claim(course_dir / "zoom_recordings" / f"{config.safe_name(link['title'], 'zoom_recording')}.mp4",
+                                    link["share_url"], tag, owned)
+            path = manifest.existing(target)
+        if path:
             results.append({**link, "status": "cached", "local_path": str(path.relative_to(workspace))})
             counts["cached"] += 1
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            size = _download(context, _capture_mp4(context, open_url, passcode), target)
+            size = _download(context, _capture_mp4(context, open_url, link["share_url"], passcode), target)
         except auth.AuthError:
             raise
         except Exception as exc:  # includes Playwright timeouts: one bad recording must not stop the run
@@ -120,7 +150,5 @@ def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
         LOG.info("Downloaded Zoom recording %s bytes=%d", target.name, size)
         results.append({**link, "status": "downloaded", "local_path": str(target.relative_to(workspace)), "bytes": size})
         counts["new"] += 1
-    old = [{**e, "share_url": (e.get("share_url") or "").split("?")[0]} for e in data.get("zoom_recordings", [])]
-    data["zoom_recordings"] = [{k: v for k, v in e.items() if k != "passcode"}
-                               for e in manifest.merge(old, results, lambda e: e.get("share_url"))]
+    data["zoom_recordings"] = manifest.merge(old_entries, results, ident)
     return counts

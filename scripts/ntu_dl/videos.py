@@ -11,8 +11,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,31 +45,38 @@ def lti_entries(items: list[dict]) -> list[dict]:
 
 def capture_hls(context, url: str, wait_s: int = 45) -> str | None:
     captured: list[str] = []
-    page = context.new_page()
-    page.on("request", lambda r: captured.append(r.url) if (".m3u8" in r.url and ("playManifest" in r.url or "serveFlavor" in r.url)
-                                                            and "caption" not in r.url.lower()) else None)
+    page = None
     try:
+        page = context.new_page()
+        page.on("request", lambda r: captured.append(r.url) if (".m3u8" in r.url and ("playManifest" in r.url or "serveFlavor" in r.url)
+                                                                and "caption" not in r.url.lower()) else None)
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
         for _ in range(wait_s):
             if captured:
                 break
             page.wait_for_timeout(1000)
-    except Exception as exc:  # navigation timeout/crash: report this video, keep the run going
-        LOG.warning("Player page failed url=%s error=%s", config.redact(url), config.redact(exc)[:200])
+    except Exception as exc:  # navigation timeout or a crashed page: report this video, keep the run going
+        LOG.warning("Player page failed url=%s error=%s", config.redact(url), config.redact(exc)[-200:])
     finally:
-        page.close()
+        try:
+            if page:
+                page.close()
+        except Exception:
+            pass
     return next((u for u in captured if "playManifest" in u), captured[0] if captured else None)
 
 
 def download_hls(m3u8: str, target: Path) -> None:
+    """yt-dlp + remux inside a private temporary folder next to the target; only a finished file is moved in."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "PYTHONUTF8": "1"}
-    raw, remuxed = target.with_name(target.stem + ".download.mp4"), target.with_name(target.stem + ".remux.mp4")
+    work = Path(tempfile.mkdtemp(prefix=".ntu-", dir=target.parent))
+    raw, remuxed = work / "a.mp4", work / "b.mp4"
     try:
         run = subprocess.run([sys.executable, "-m", "yt_dlp", "--no-progress", "--ffmpeg-location", FFMPEG, "--add-header",
-                              f"Referer:{KALTURA}/", "-o", str(raw), m3u8], capture_output=True, text=True, env=env, timeout=7200)
+                              f"Referer:{KALTURA}/", "-o", str(raw), m3u8], capture_output=True, text=True,
+                             env={**os.environ, "PYTHONUTF8": "1"}, timeout=7200)
         if run.returncode or not raw.exists():
-            raise RuntimeError(f"yt-dlp failed: {config.redact(run.stderr[-500:])}")
+            raise RuntimeError(f"yt-dlp failed: {config.redact(run.stderr)[-500:]}")
         remux = subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", str(raw), "-c", "copy", "-bsf:a", "aac_adtstoasc", str(remuxed)],
                                capture_output=True, text=True, timeout=7200)
         if remux.returncode or not remuxed.exists() or not remuxed.stat().st_size:
@@ -76,8 +85,7 @@ def download_hls(m3u8: str, target: Path) -> None:
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"{Path(exc.cmd[0]).name} timed out after {exc.timeout:.0f}s") from None
     finally:
-        for leftover in (raw, remuxed, raw.with_name(raw.name + ".part")):
-            leftover.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _fetch(context, entry: dict, page_url: str, target: Path, workspace: Path) -> dict:
@@ -95,20 +103,14 @@ def _fetch(context, entry: dict, page_url: str, target: Path, workspace: Path) -
     return {**entry, "status": "downloaded", "local_path": str(target.relative_to(workspace)), "bytes": target.stat().st_size}
 
 
-def _target(folder: Path, title: str, ident: str, claimed: set) -> Path:
-    """Two recordings with the same title get the second one's id appended instead of sharing a file."""
-    path = folder / f"{config.safe_name(title, 'video')}.mp4"
-    if str(path).lower() in claimed:
-        path = folder / f"{config.safe_name(title, 'video')} ({config.safe_name(ident)}).mp4"
-    path = config.fit_path(path)
-    claimed.add(str(path).lower())
-    return path
-
-
-def _cached(entry: dict, old: dict | None, target: Path, workspace: Path) -> dict | None:
-    if path := manifest.local_file(old, workspace) or (target if target.is_file() and target.stat().st_size else None):
+def _sync_one(context, entry: dict, ident: str, old: dict | None, folder: Path, page_url: str, owned: dict, workspace: Path) -> dict:
+    path = manifest.local_file(old, workspace, owned, ident)
+    if not path:
+        target = manifest.claim(folder / f"{config.safe_name(entry['title'], 'video')}.mp4", ident, config.safe_name(ident), owned)
+        path = manifest.existing(target)
+    if path:
         return {**entry, "status": "cached", "local_path": str(path.relative_to(workspace)), "bytes": path.stat().st_size}
-    return None
+    return _fetch(context, entry, page_url, target, workspace)
 
 
 def _tally(results: list[dict], counts: dict) -> None:
@@ -118,19 +120,18 @@ def _tally(results: list[dict], counts: dict) -> None:
 
 def sync_videos(context, entries: list[dict], course_dir: Path, data: dict) -> dict:
     workspace, counts, results = config.workspace(), {"new": 0, "cached": 0, "failed": 0}, []
-    previous = manifest.index(data.get("videos", []), lambda e: e.get("content_id"))
-    claimed = set()
+    ident = lambda e: e.get("content_id")  # noqa: E731
+    previous = manifest.index(data.get("videos", []), ident)
+    owned = manifest.owners(data.get("videos", []), ident, workspace)
     for entry in (e for e in entries if not e["gallery"] and e.get("launch_link")):
         old = previous.get(entry["content_id"])
-        if manifest.is_deleted(old):
-            continue
-        target = _target(course_dir / "videos", entry["title"], entry["content_id"], claimed)
-        results.append(_cached(entry, old, target, workspace) or _fetch(context, entry, entry["launch_link"], target, workspace))
+        if not manifest.is_deleted(old):
+            results.append(_sync_one(context, entry, entry["content_id"], old, course_dir / "videos", entry["launch_link"], owned, workspace))
     _tally(results, counts)
     # Older manifests list the Media Gallery launcher here as if it were a video: keep it untouched.
     launchers = [e for e in data.get("videos", []) if GALLERY in (e.get("type") or "")]
     old = [e for e in data.get("videos", []) if e not in launchers]
-    data["videos"] = manifest.merge(old, results, lambda e: e.get("content_id")) + launchers
+    data["videos"] = manifest.merge(old, results, ident) + launchers
     return counts
 
 
@@ -141,7 +142,7 @@ def _channel_url(context, launch_link: str) -> str | None:
         page.goto(launch_link, wait_until="domcontentloaded", timeout=60000)
         for _ in range(30):
             for url in [page.url] + [f.url for f in page.frames]:
-                if urlparse(url).netloc.endswith("ntulearnv1.ntu.edu.sg") and "/channel/" in url:
+                if urlparse(url).hostname == "ntulearnv1.ntu.edu.sg" and "/channel/" in url:
                     return url.split("?")[0]
             page.wait_for_timeout(1000)
     finally:
@@ -174,44 +175,44 @@ def _gallery_items(context, channel_url: str) -> list[dict]:
 
 def sync_gallery(context, entries: list[dict], course_dir: Path, data: dict, channel_override: str | None = None) -> dict:
     workspace, counts = config.workspace(), {"new": 0, "cached": 0, "failed": 0}
-    galleries = [e for e in entries if e["gallery"] and e.get("launch_link")]
-    if not galleries:
+    ident = lambda e: e.get("entry_id")  # noqa: E731
+    launches = [e["launch_link"] for e in entries if e["gallery"] and e.get("launch_link")]
+    if not launches and not channel_override:
         if data.get("media_gallery"):  # the course no longer links a gallery: its recordings are no longer online
-            data["media_gallery"] = manifest.merge(data["media_gallery"], [], lambda e: e.get("entry_id"))
+            data["media_gallery"] = manifest.merge(data["media_gallery"], [], ident)
         return counts
-    previous = manifest.index(data.get("media_gallery", []), lambda e: e.get("entry_id"))
-    results, claimed = [], set()
-    for gallery in galleries:
-        # Always follow the launch: besides revealing the channel it establishes the Kaltura session.
-        try:
-            discovered = _channel_url(context, gallery["launch_link"])
-        except Exception as exc:  # the launch also creates the Kaltura session, so a manual URL may still fail
-            LOG.warning("Media Gallery launch failed title=%s error=%s", gallery["title"], config.redact(exc)[:200])
-            discovered = None
+    previous = manifest.index(data.get("media_gallery", []), ident)
+    owned = manifest.owners(data.get("media_gallery", []), ident, workspace)
+    results, scanned = [], False
+    for launch in launches or [None]:
+        discovered = None
+        if launch:  # following the launch also creates the Kaltura session the channel page needs
+            try:
+                discovered = _channel_url(context, launch)
+            except Exception as exc:
+                LOG.warning("Media Gallery launch failed error=%s", config.redact(exc)[-200:])
         channel = channel_override or discovered or data.get("media_gallery_channel")
         if not channel:
-            LOG.error("Could not find the Media Gallery channel behind %r; pass --gallery-url", gallery["title"])
+            LOG.error("Could not find the Media Gallery channel; pass --gallery-url with --course")
             counts["failed"] += 1
             continue
-        data["media_gallery_channel"] = channel
         try:
             listed = _gallery_items(context, channel)
         except Exception as exc:
-            LOG.error("Media Gallery page failed channel=%s error=%s", channel, config.redact(exc)[:200])
+            LOG.error("Media Gallery page failed channel=%s error=%s", channel, config.redact(exc)[-200:])
             listed = []
         LOG.info("Media Gallery %s: %d entries", channel, len(listed))
         if not listed:
             LOG.warning("Gallery parsed to 0 entries (usually an expired session, rarely a truly empty gallery); manifest left untouched")
             counts["failed"] += 1
             continue
+        data["media_gallery_channel"], scanned = channel, True
         for item in listed:
             old = previous.get(item["entry_id"])
-            if manifest.is_deleted(old):
-                continue
-            target = _target(course_dir / "media_gallery", item["title"], item["entry_id"], claimed)
-            results.append(_cached(item, old, target, workspace)
-                           or _fetch(context, item, f"{item['media_url']}?entry_id={item['entry_id']}", target, workspace))
+            if not manifest.is_deleted(old):
+                results.append(_sync_one(context, item, item["entry_id"], old, course_dir / "media_gallery",
+                                         f"{item['media_url']}?entry_id={item['entry_id']}", owned, workspace))
     _tally(results, counts)
-    if results:
-        data["media_gallery"] = manifest.merge(data.get("media_gallery", []), results, lambda e: e.get("entry_id"))
+    if scanned:  # only a successful listing may mark recordings as gone
+        data["media_gallery"] = manifest.merge(data.get("media_gallery", []), results, ident)
     return counts

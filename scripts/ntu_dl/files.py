@@ -5,7 +5,7 @@ import html
 import json
 import logging
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -15,7 +15,9 @@ from . import blackboard, config, manifest
 LOG = logging.getLogger("files")
 
 
-def key(entry: dict) -> str:
+def key(entry: dict) -> str | None:
+    if not entry.get("content_id") and not entry.get("file_name"):
+        return None
     return f"{entry.get('content_id')}|{entry.get('file_name')}"
 
 
@@ -63,21 +65,40 @@ def _make_parent(path: Path, root: Path) -> None:
 
 SIGN_IN_HOSTS = ("login.microsoftonline.com", "sts.ntu.edu.sg")
 RESERVED = {"course_manifest.json", "course_pages.md", "videos", "media_gallery", "zoom_recordings", ".manifest-backups"}
+MAX_REDIRECTS = 10
 
 
-def _download(session, url: str, target: Path, root: Path) -> int:
-    if urlparse(url).scheme != "https":
-        raise RuntimeError("refusing to send the NTULearn session over a non-HTTPS link")
+def _get(session, url: str):
+    """GET that follows redirects itself, so the session is never sent to a non-HTTPS hop."""
+    for _ in range(MAX_REDIRECTS):
+        if urlparse(url).scheme != "https":
+            raise RuntimeError("refusing to send the NTULearn session over a non-HTTPS link")
+        response = session.get(url, timeout=180, stream=True, allow_redirects=False)
+        if not response.is_redirect:
+            return response
+        url = urljoin(url, response.headers["Location"])
+        response.close()
+    raise RuntimeError("too many redirects")
+
+
+def _check_response(response, file_name: str) -> None:
+    final = urlparse(response.url)
+    if final.hostname in SIGN_IN_HOSTS or "/webapps/login" in final.path or "/auth-saml/" in final.path:
+        raise config.AuthError("NTULearn sent a file download to its sign-in page: the session expired during the run. "
+                               "Run `python scripts/ntu.py update` again, or `login` first if it keeps happening.")
+    # A web page where a non-HTML file was expected is an error page, not the file: fail this file only.
+    if response.headers.get("Content-Type", "").lower().startswith("text/html") and not file_name.lower().endswith((".html", ".htm")):
+        raise RuntimeError("server returned a web page instead of the file")
+
+
+def _download(session, url: str, target: Path, root: Path, file_name: str) -> int:
     if "/bbcswebdav/" in url and "xythos-download=true" not in url:
         url += ("&" if "?" in url else "?") + "xythos-download=true"
     _make_parent(target.parent, root)
     part = target.with_name(target.name + ".part")
-    with session.get(url, timeout=180, stream=True) as response:
+    with _get(session, url) as response:
         response.raise_for_status()
-        final = urlparse(response.url)
-        if final.scheme != "https" or final.hostname in SIGN_IN_HOSTS or "/webapps/login" in final.path or "/auth-saml/" in final.path:
-            raise config.AuthError("NTULearn redirected a file download to sign-in: the session expired during the run. "
-                                   "Run `python scripts/ntu.py update` again (or `login` first if it keeps happening).")
+        _check_response(response, file_name)
         with open(part, "wb") as handle:
             for chunk in response.iter_content(1 << 20):
                 handle.write(chunk)
@@ -88,40 +109,31 @@ def _download(session, url: str, target: Path, root: Path) -> int:
     return target.stat().st_size
 
 
-def _target(course_dir: Path, meta: dict, claimed: dict) -> Path:
-    """Deterministic path; a second resource with the same name in the same folder gets its id appended."""
+def _target(course_dir: Path, meta: dict, owned: dict) -> Path:
+    """Deterministic path; another resource already owning that name makes this one get its id appended."""
     folder = course_dir.joinpath(*[p for p in meta["folder"].split("/") if p])
     name = config.safe_name(meta["file_name"] or meta["title"], "file")
-    path = folder / name
-    taken = claimed.get(str(path).lower())  # Windows and macOS file systems are case-insensitive
-    if (taken and taken != key(meta)) or (folder == course_dir and name.lower() in RESERVED):
-        stem, dot, suffix = name.rpartition(".")
-        tag = config.safe_name(meta.get("content_id", "")).strip("_") or "dup"
-        path = folder / (f"{stem} ({tag}).{suffix}" if dot else f"{name} ({tag})")
-    path = config.fit_path(path)
-    claimed[str(path).lower()] = key(meta)
-    return path
+    tag = config.safe_name(meta.get("content_id", "")) or "dup"
+    if folder == course_dir and name.lower() in RESERVED:
+        name = f"{Path(name).stem} ({tag}){Path(name).suffix}"
+    return manifest.claim(folder / name, key(meta), tag, owned)
 
 
 def sync(session, items: list[dict], course_dir: Path, data: dict) -> dict:
     workspace = config.workspace()
     previous = manifest.index(data.get("files", []), key)
-    found = discover(items)
-    # Paths already owned by an entry of the manifest stay with that entry.
-    claimed = {str((workspace / e["local_path"])).lower(): key(e) for e in data.get("files", []) if e.get("local_path")}
+    owned = manifest.owners(data.get("files", []), key, workspace)
     results, counts = [], {"new": 0, "cached": 0, "failed": 0}
-    for meta in found:
+    for meta in discover(items):
         old = previous.get(key(meta))
         if manifest.is_deleted(old):
             continue
-        if path := manifest.local_file(old, workspace):
-            claimed[str(path).lower()] = key(meta)
+        path = manifest.local_file(old, workspace, owned, key(meta))
+        if not path:
+            target = _target(course_dir, meta, owned)
+            path = manifest.existing(target)
+        if path:
             results.append({**meta, "status": "cached", "bytes": path.stat().st_size, "local_path": str(path.relative_to(workspace))})
-            counts["cached"] += 1
-            continue
-        target = _target(course_dir, meta, claimed)
-        if target.is_file() and target.stat().st_size:
-            results.append({**meta, "status": "cached", "bytes": target.stat().st_size, "local_path": str(target.relative_to(workspace))})
             counts["cached"] += 1
             continue
         if not meta.get("url"):
@@ -130,8 +142,8 @@ def sync(session, items: list[dict], course_dir: Path, data: dict) -> dict:
             counts["failed"] += 1
             continue
         try:
-            size = _download(session, meta["url"], target, course_dir)
-        except (requests.RequestException, OSError, RuntimeError) as exc:
+            size = _download(session, meta["url"], target, course_dir, meta["file_name"] or "")
+        except (requests.RequestException, OSError, RuntimeError, KeyError) as exc:
             if isinstance(exc, config.AuthError):
                 raise
             error = config.redact(exc)[:300]
