@@ -1,5 +1,7 @@
 # NTU-Learn Downloader
 
+English | [中文](README.zh-CN.md)
+
 Keeps a local, incremental copy of your NTULearn (Blackboard Ultra) courses: every file, every
 Kaltura lecture recording, Media Gallery recordings, Zoom cloud recordings linked from the course,
 and the text written on course pages. Run it again whenever you like; it only fetches what is new.
