@@ -14,7 +14,8 @@ python scripts/setup.py [--workspace PATH] [--auth profile|cookies] [--browser N
 python scripts/ntu.py doctor [--json] [--skip-login]
 python scripts/ntu.py login [--zoom]
 python scripts/ntu.py courses [--add CODE ...] [--remove CODE ...]
-python scripts/ntu.py update [--course CODE ...] [--only files,videos,gallery,zoom,pages] [--gallery-url URL]
+python scripts/ntu.py update [--course CODE ...] [--only files,videos,gallery,zoom,pages]
+                     [--gallery-url URL] [--zoom-passcode CONTENT_ID=CODE ...]
 ```
 
 ## 1. First run: initialise with the user
@@ -87,8 +88,31 @@ Entries that vanished from the course page are kept and marked `"online": false`
 | Network rows `missing` in doctor | Offline, VPN/proxy, or your sandbox blocks network | Tell the user which host; ask for network access |
 | `Playwright Chromium ... cannot launch` | Browser not installed, or sandbox forbids it; Linux missing libs | Rerun `setup.py`; on Linux `sudo .venv/bin/python -m playwright install-deps chromium` |
 | Gallery `failed` / 0 entries | Kaltura session or channel discovery failed | Retry once; else ask the user for the channel URL (`https://ntulearnv1.ntu.edu.sg/channel/...`) and pass `--gallery-url` |
-| Video `no_hls_manifest` | The LTI link is not a video, or the player changed | Report it; not fatal |
+| Zoom `needs a passcode that was not recognised` | The description writes the passcode in a form the parser does not know | See "Formats the tool has not seen" below; rerun with `--zoom-passcode CONTENT_ID=CODE` |
+| Video `no_hls_manifest` | The LTI link is not a video, or the player changed | Look at the item (below); report it; not fatal |
 | Doctor warns about Windows path length | Deep folders under a long workspace | Suggest a shorter workspace; names are shortened automatically anyway |
+
+### Formats the tool has not seen
+
+The tool knows the layouts NTULearn courses have used so far. Teachers keep finding new ones: a
+passcode written as `Code - x` or in an image caption, a recording on YouTube or Panopto, a gallery
+under an unusual name, a new content type. When a step fails or skips something for a reason like
+that, do not stop at relaying the error, and never report "nothing new" for that course. The
+summary also prints `- <course>: N item(s) no step handles (...)`, with each item listed in the log:
+tests, quizzes and submission links are expected there; external links (Kaggle or Colab notebooks,
+a video on another site) and unfamiliar types are worth a look. For anything that needs it:
+
+1. Look at the raw item: `GET https://ntulearn.ntu.edu.sg/learn/api/v1/courses/<course id>/contents/<content id>`
+   with the signed-in session (the `content_id` is in the manifest or the log), and read its title,
+   `contentHandler`, description and body.
+2. Judge what it is and whether the existing options cover it: `--zoom-passcode` when you can tell
+   which token is the passcode, `--gallery-url` for a gallery channel, or a link the user can open
+   themselves. Try that once.
+3. Tell the user what you found, what you tried and the result. If it needs a code change or a new
+   source type, describe the change and ask before making it; if you change the code, add the new
+   form to the tests.
+
+Keep the passcode out of everything you write back: refer to it as "the passcode in the description".
 
 ## Rules
 

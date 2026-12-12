@@ -19,7 +19,7 @@ from . import auth, blackboard, config, manifest
 
 LOG = logging.getLogger("zoom")
 ZOOM_PATH = re.compile(r"^/rec/(share|play)/")
-PASS_RE = re.compile(r"Passcode\s*[:：]\s*(\S+)", re.I)
+PASS_RE = re.compile(r"(?:Access\s+)?(?:Pass\s*code|Password|密码)\s*[:：]\s*(\S+)", re.I)  # "Passcode : x", "密码：x"
 
 
 def on_zoom(url: str) -> bool:
@@ -62,7 +62,8 @@ def _capture_mp4(context, open_url: str, share_url: str, passcode: str | None) -
         box = page.locator("input[type=password]:visible")
         if box.count():
             if not passcode:
-                raise RuntimeError("the recording needs a passcode but none was found in the course item")
+                raise RuntimeError("the recording needs a passcode that was not recognised in the course item; "
+                                   "pass it with --zoom-passcode CONTENT_ID=CODE")
             box.first.fill(passcode)
             page.keyboard.press("Enter")
         for _ in range(40):
@@ -109,7 +110,7 @@ def _clean(entries: list[dict]) -> list[dict]:
             for e in entries]
 
 
-def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
+def sync(context, items: list[dict], course_dir: Path, data: dict, passcodes: dict | None = None) -> dict:
     ident = lambda e: e.get("share_url")  # noqa: E731
     old_entries = _clean(data.get("zoom_recordings", []))
     found, counts = links(items), {"new": 0, "cached": 0, "failed": 0}
@@ -121,7 +122,8 @@ def sync(context, items: list[dict], course_dir: Path, data: dict) -> dict:
     previous = manifest.index(old_entries, ident)
     owned = manifest.owners(old_entries, ident, workspace)
     for link in found:
-        passcode, open_url = link.pop("_passcode"), link.pop("_open_url")
+        passcode, open_url = (passcodes or {}).get(link["content_id"]) or link.pop("_passcode"), link.pop("_open_url")
+        link.pop("_passcode", None)
         link["has_passcode"] = bool(passcode)
         old = previous.get(link["share_url"])
         if manifest.is_deleted(old):

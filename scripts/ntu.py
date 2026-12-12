@@ -11,7 +11,9 @@ inside the virtualenv that setup created.
 from __future__ import annotations
 
 import argparse
+import collections
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -94,7 +96,10 @@ def cmd_update(args) -> int:
         sys.exit("No courses selected. Run `python scripts/ntu.py courses` and add some with --add.")
     if args.gallery_url and (not args.course or len(courses) != 1):
         sys.exit("--gallery-url belongs to one course: also pass --course <CODE>.")
-    summary, problems = [], []
+    if any("=" not in x for x in args.zoom_passcode):
+        sys.exit("--zoom-passcode takes CONTENT_ID=CODE")
+    passcodes = dict(x.split("=", 1) for x in args.zoom_passcode)
+    summary, problems, notes = [], [], []
     with auth.browser_context() as context:
         auth.require_login(context)
         session = auth.requests_session(context)
@@ -115,10 +120,17 @@ def cmd_update(args) -> int:
                 summary.append(result)
                 continue
             entries = videos.lti_entries(items)
+            if skipped := _not_handled(items, blackboard, zoom):
+                for it in skipped:
+                    logging.getLogger("update").info("Not handled by any step course=%s content_id=%s handler=%s title=%s",
+                                                     course["code"], it["id"], it.get("contentHandler"), it.get("title"))
+                kinds = collections.Counter((it.get("contentHandler") or "?").rsplit("/", 1)[-1] for it in skipped)
+                notes.append(f"{course['code']}: {len(skipped)} item(s) no step handles ("
+                             + ", ".join(f"{k} {n}" for k, n in kinds.most_common()) + f"), listed in {log}")
             work = {"files": lambda: files.sync(session, items, course_dir, data),
                     "videos": lambda: videos.sync_videos(context, entries, course_dir, data),
                     "gallery": lambda: videos.sync_gallery(context, entries, course_dir, data, args.gallery_url),
-                    "zoom": lambda: zoom.sync(context, items, course_dir, data),
+                    "zoom": lambda: zoom.sync(context, items, course_dir, data, passcodes),
                     "pages": lambda: pages.sync(items, course_dir, course["label"])}
             for step in (s for s in STEPS if s in steps):
                 try:
@@ -140,9 +152,24 @@ def cmd_update(args) -> int:
         if "pages" in r and "pages" in r["pages"]:
             cells.append(f"pages {r['pages']['pages']}{' (updated)' if r['pages']['changed'] else ''}")
         print(f"  {r['course']:<16} " + "  ".join(cells))
+    for n in notes:
+        print(f"  - {n}")
     for p in problems:
         print(f"  ! {p}")
     return int(bool(problems))
+
+
+HANDLED = ("resource/x-bb-folder", "resource/x-bb-lesson", "resource/x-bb-file", "resource/x-bb-document", "resource/x-bb-blti-link")
+
+
+def _not_handled(items, blackboard, zoom) -> list[dict]:
+    """Items no step downloads (non-Zoom links, tests, forums, new content types), so an agent can judge them."""
+    def handled(it):
+        handler = it.get("contentHandler") or ""
+        if handler in HANDLED or handler.startswith("resource/x-bb-bltiplacement"):
+            return True
+        return handler == "resource/x-bb-externallink" and zoom.is_zoom((blackboard.detail(it) or {}).get("url") or "")
+    return [it for it in items if not handled(it)]
 
 
 def main() -> int:
@@ -163,6 +190,8 @@ def main() -> int:
     p.add_argument("--course", nargs="+", metavar="CODE", help="only these selected courses")
     p.add_argument("--only", help=f"comma-separated subset of {','.join(STEPS)}")
     p.add_argument("--gallery-url", help="Media Gallery channel URL, only if automatic discovery fails")
+    p.add_argument("--zoom-passcode", action="append", default=[], metavar="CONTENT_ID=CODE",
+                   help="passcode for a Zoom link whose description is not recognised (repeatable; never stored)")
     args = parser.parse_args()
     try:
         return {"doctor": cmd_doctor, "login": cmd_login, "courses": cmd_courses, "update": cmd_update}[args.command](args)

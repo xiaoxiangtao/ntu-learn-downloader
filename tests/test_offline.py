@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ntu_dl import auth, config, files, manifest, videos, zoom  # noqa: E402
+from ntu_dl import auth, blackboard, config, files, manifest, videos, zoom  # noqa: E402
 
 
 def item(handler, title="t", path=(), **extra):
@@ -106,10 +106,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual([(e["title"], e["gallery"]) for e in videos.lti_entries(items)], [("Recorded Lectures", True), ("Lecture 1", False)])
 
     def test_zoom_passcode_variants(self):
-        for text in ("Passcode: a1@B", "Please use the password.\nPasscode : a1@B", "Passcode：a1@B"):
+        for text in ("Passcode: a1@B", "Please use the password.\nPasscode : a1@B", "Passcode：a1@B",
+                     "Access Passcode: a1@B", "Password : a1@B", "密码：a1@B"):
             it = item("resource/x-bb-externallink", "Week 1", ["Zoom recordings"], description=text,
                       contentDetail={"resource/x-bb-externallink": {"url": "https://ntu-sg.zoom.us/rec/share/abc"}})
             self.assertEqual(zoom.links([it])[0]["_passcode"], "a1@B", text)
+
+
+    def test_items_no_step_handles_are_reported(self):
+        import ntu
+        link = lambda url: {"resource/x-bb-externallink": {"url": url}}  # noqa: E731
+        items = [item("resource/x-bb-folder", "Week 1"), item("resource/x-bb-file", "a.pdf"),
+                 item("resource/x-bb-externallink", "Zoom", contentDetail=link("https://ntu-sg.zoom.us/rec/share/x")),
+                 item("resource/x-bb-externallink", "Kaggle", contentDetail=link("https://www.kaggle.com/code/x")),
+                 item("resource/x-bb-asmt-test-link", "Quiz")]
+        self.assertEqual([i["title"] for i in ntu._not_handled(items, blackboard, zoom)], ["Kaggle", "Quiz"])
 
 
 class Collisions(unittest.TestCase):
