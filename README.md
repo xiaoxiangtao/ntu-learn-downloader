@@ -50,7 +50,7 @@ types the tool does not know yet. Each is in the log with its content id, so you
 decide whether it matters.
 
 If a Zoom recording fails because its passcode is written in an unusual way, pass it yourself:
-`python scripts/ntu.py update --course CA6115 --only zoom --zoom-passcode '_6295430_1=CODE'`
+`python scripts/ntu.py update --course CA6115 --only zoom --zoom-passcode '_1234567_1=CODE'`
 (repeat the option for each link; the content id is in the log). It is used once and not stored.
 
 ## Signing in
