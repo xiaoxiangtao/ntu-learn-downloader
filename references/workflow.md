@@ -1,160 +1,125 @@
-# NTULearn Download Workflow Details
+# How the downloader works
 
-## 1. Course Discovery
+Implementation notes for maintainers and agents debugging a failure. Code references are to
+`scripts/ntu_dl/`.
 
-Course URL format:
+## 1. Session (`auth.py`)
 
-```text
-https://ntulearn.ntu.edu.sg/ultra/courses/_1234567_1/outline
-```
+One Playwright Chromium context serves the whole `update` run; plain file downloads use a
+`requests` session built from that context's `ntu.edu.sg` cookies.
 
-`courseId` is `_1234567_1`.
+- **profile mode**: `launch_persistent_context(<workspace>/.auth/browser-profile)`. Blackboard's
+  own session cookie has no expiry and is dropped when the browser closes, but Microsoft's
+  `ESTSAUTHPERSISTENT` SSO cookie persists for weeks. So when `GET /learn/api/public/v1/users/me`
+  returns 401, the tool opens `https://ntulearn.ntu.edu.sg` headlessly and polls `users/me` again:
+  SSO completes without MFA. Only when that fails does the user need `ntu.py login`.
+- **cookies mode**: `browser_cookie3.<browser>(domain_name=...)` for `ntulearn.ntu.edu.sg`,
+  `ntulearnv1.ntu.edu.sg`, `ntu.edu.sg`, `zoom.us`, injected into a fresh context. Failure causes
+  are mapped to user-facing messages: `PermissionError` on macOS (TCC: the *responsible app* of the
+  process, e.g. the terminal or IDE, lacks Full Disk Access; access granted to one app does not
+  carry over to another), locked database and app-bound (`v20`) encryption on Windows.
+- Zoom sign-in is checked with `GET https://ntu-sg.zoom.us/profile`: signed in when the final URL
+  is not a sign-in page.
+- A fixed desktop user agent is set because headless Chromium announces `HeadlessChrome`.
 
-Use Blackboard public API for course metadata:
+## 2. Courses and content tree (`blackboard.py`)
 
-```text
-GET https://ntulearn.ntu.edu.sg/learn/api/public/v1/courses/{courseId}
-```
+- Enrolled courses: `GET /learn/api/v1/users/{userId}/memberships?expand=course`. `course.name`
+  (e.g. `26S2-CA6115-AI IN BANKING & FINANCE`) is the label and folder name; `course.courseId`
+  (`26S2-CA6115`) is the code users type.
+- Content: `GET /learn/api/v1/courses/{courseId}/contents/{contentId}/children?@view=Summary&limit=100&offset=N`
+  from `ROOT`, recursing into `x-bb-folder`, `x-bb-lesson` and anything with `hasChildren`.
+  Some courses have no folders at all. The tree is walked once per course and shared by all steps.
 
-The response contains:
-
-```json
-{
-  "id": "_1234567_1",
-  "courseId": "<TERM>-<CODE>",
-  "name": "<TERM>-<CODE>-<COURSE TITLE>"
-}
-```
-
-Use `name` as the course label.
-
-## 2. Content Tree
-
-Use the internal Ultra API:
-
-```text
-GET https://ntulearn.ntu.edu.sg/learn/api/v1/courses/{courseId}/contents/{contentId}/children?@view=Summary&limit=100&offset=0
-```
-
-Start with `ROOT`.
-
-Content handlers:
-
-| Handler | Meaning |
+| Handler | Used by |
 |---|---|
-| `resource/x-bb-lesson` | Lesson/container; recurse into it |
-| `resource/x-bb-folder` | Folder; recurse into it |
-| `resource/x-bb-file` | Direct file attachment |
-| `resource/x-bb-document` | Document body; may contain embedded files |
-| `resource/x-bb-blti-link` | Kaltura video/LTI link |
-| `resource/x-bb-bltiplacement-*` | Tool placement such as Media Gallery |
+| `resource/x-bb-file` | files: `contentDetail[handler].file` (`fileName`, `permanentUrl`, ...) |
+| `resource/x-bb-document` | files: `<a data-bbfile="{json}">` anchors in `body.rawText`; pages: the body text |
+| `resource/x-bb-blti-link` | videos: single Kaltura recording (`launchLink`) |
+| `resource/x-bb-bltiplacement-NewUCVGalleryLTI_1_1` | gallery: Media Gallery, whatever its title ("Recorded Lectures" in CA6001) |
+| `resource/x-bb-externallink` to `*.zoom.us/rec/share` | zoom: `contentDetail[handler].url`, passcode in `description` |
 
-Do not assume all courses use folders. Some use lessons at top level.
+## 3. Files (`files.py`)
 
-## 3. File Download
+All types are downloaded, over HTTPS only. If a download ends on a sign-in page (session expired
+mid-run) that step stops with a sign-in message instead of saving the page as the file. `/bbcswebdav/` URLs get `xythos-download=true`. Downloads stream to
+`<name>.part` and are renamed when complete. Names go through `config.safe_name`, unchanged since
+v0.1 so existing archives are recognised. If a folder name is needed where an older *file* sits
+(an instructor turned a file into a folder), the file is renamed `*.legacy-file` first.
 
-Direct file metadata is under:
+## 4. Kaltura videos and Media Gallery (`videos.py`)
 
-```json
-contentDetail.resource/x-bb-file.file
-```
+- Open the LTI `launchLink` in the shared context and capture the first request whose URL contains
+  `playManifest` (or `serveFlavor`) and `.m3u8`, excluding captions. Hand it to
+  `python -m yt_dlp --ffmpeg-location <imageio-ffmpeg>` with `Referer: https://ntulearnv1.ntu.edu.sg/`,
+  then remux to MP4 with the same ffmpeg (`-c copy -bsf:a aac_adtstoasc`) into `<name>.remux.mp4`,
+  renamed to the final name only when complete, so an interrupted run never leaves a partial file
+  that the next run would take for a finished one. No system ffmpeg needed.
+- Media Gallery: opening the gallery's launch link both establishes the Kaltura session (direct
+  visits to `ntulearnv1` otherwise return "Access Denied") and reveals the channel URL
+  `https://ntulearnv1.ntu.edu.sg/channel/<code>/<id>` in the page or one of its frames. It is saved
+  as `media_gallery_channel`; `--gallery-url` overrides it. Entries are the `a.item_link` anchors
+  (`/media/t/<entry_id>/`), scrolled until no more load. Each media page is then captured as above.
+- A channel that parses to 0 entries is treated as a failed session, not an empty gallery: the
+  manifest is left untouched.
 
-Useful fields:
+## 5. Zoom (`zoom.py`)
 
-- `fileName`
-- `mimeType`
-- `fileSize`
-- `permanentUrl`
-- `viewerUrl`
+Open the share URL in the shared (Zoom-signed-in) context, fill the passcode if a password box is
+shown, capture the `ssrweb.zoom.us/...mp4?...` request, then stream it with the context's
+`zoom.us` cookies and `Referer: https://ntu-sg.zoom.us/`, checking `Content-Length`. Passcode
+matching accepts `Passcode` and `Access Passcode` (`Password`/`密码` only when there is no Passcode
+label), with an optional space and a half- or full-width colon; several different codes count as
+unrecognised. Those are passed with `update --zoom-passcode CONTENT_ID=CODE`. Share pages with several
+recordings: only the first is downloaded (logged as a warning). Passcodes are never stored.
 
-Add `xythos-download=true` to `/bbcswebdav/` URLs.
+## 6. Manifest (`manifest.py`)
 
-Embedded files are in document HTML:
+`learn/<course>/course_manifest.json` keeps `course_id`, `course_label`, `files`, `videos`,
+`media_gallery`, `media_gallery_channel`, `zoom_recordings`, plus any keys added by hand. Each run:
 
-```html
-<a data-bbfile="{...}" href="https://ntulearn.ntu.edu.sg/bbcswebdav/...">
-```
+1. copies the current file to `.manifest-backups/course_manifest.<timestamp>.json` (last 10 kept);
+2. merges each step's results by a stable key (`content_id|file_name`, `content_id`, `entry_id`,
+   `share_url`) instead of replacing arrays: extra fields survive, entries whose `status` starts
+   with `deleted` are never touched or re-downloaded, entries no longer listed online get
+   `"online": false`;
+3. writes atomically (through an exclusively created `.ntu-*.tmp` file) after every step, so an
+   interrupted run loses at most the current step.
 
-Parse `data-bbfile` with `json.loads(html.unescape(...))`.
+Zoom passcodes and `?pwd=` queries that v0.1 stored are removed when a manifest is loaded, before
+the backup is written. `local_path` is stored relative to the workspace, or absolute for an archive
+outside it (a v0.1 `courses_dir`).
 
-Target extensions:
+Two resources that would get the same name in the same folder (or a file named like one of the
+tool's own entries at the course root) get their id appended, e.g. `Lab (2717_1).ipynb`; the path
+an existing manifest entry already owns always stays with that entry. Errors stored in the manifest
+or logs pass through `config.redact`, which strips signed tokens (query strings, Kaltura `/ks/...`)
+from URLs; Zoom share links are stored without their query string.
 
-- `.pdf`
-- `.pptx`
-- `.ppt`
-- `.docx`
-- `.doc`
-- `.zip`
+`local_path` is relative to the workspace. An entry counts as present only if that file exists
+and is non-empty, so deleting a file (without marking it `deleted`) makes the next run fetch it again.
 
-Skip decorative images unless requested.
+## 7. Windows specifics
 
-## 4. Video Download
+- venv interpreter `.venv\Scripts\python.exe` (`config.venv_python`); `ntu.py` re-executes itself
+  with it, so PowerShell's execution policy (which blocks `Activate.ps1`) never matters.
+- Paths that, including a 16-character allowance for `.part`/`.remux.mp4` temporaries, would pass
+  259 characters are shortened to `<stem>~<sha1-8><suffix>` (`config.fit_path`), deterministically,
+  so re-runs find them; device names (`CON`, `NUL`, ...) get a leading `_`; a folder too deep to
+  fit any name raises an error asking for a shorter workspace. Doctor warns when the workspace makes this likely and
+  `LongPathsEnabled` is off.
+- Course folder names drop `<>:"/\|?*`; `&` and `,` are legal and kept.
+- Child processes get `PYTHONUTF8=1`; logs are UTF-8.
+- Not yet verified on a physical Windows machine; CI runs setup, Chromium launch, doctor and the
+  unit tests on `windows-latest`.
 
-Course videos are usually Kaltura LTI links. The LTI launch link looks like:
+## 8. Troubleshooting
 
-```text
-/webapps/blackboard/execute/blti/launchLink?course_id={courseId}&content_id={contentId}
-```
-
-Use Playwright with Chrome cookies to follow the LTI redirect and capture the HLS manifest. Match requests containing:
-
-```text
-/playManifest/
-```
-
-or:
-
-```text
-/serveFlavor/
-```
-
-and ending with `.m3u8`, while excluding caption streams.
-
-Download with `yt-dlp`, then remux to MP4 with `imageio-ffmpeg`.
-
-## 5. Media Gallery
-
-Media Gallery is a Kaltura channel, usually reached after LTI redirect. The final page URL looks like:
-
-```text
-https://ntulearnv1.ntu.edu.sg/channel/<TERM>-<CODE>/<channel-id>
-```
-
-A direct visit to this channel URL (or to an individual `/media/t/{entry_id}/` page) with only `browser_cookie3`-copied cookies frequently returns "Access Denied" — the Kaltura session for `ntulearnv1.ntu.edu.sg` must first be established by navigating to the course's Media Gallery LTI `launchPlacement` link (found as the `title == "Media Gallery"` entry in the course's LTI resource list) in the same browser context, then reusing that context for the channel page and every per-video HLS capture. Opening a fresh browser/context per request (each seeded only from `browser_cookie3`) reproduces the "Access Denied"/empty-parse failure even when it "usually" works, since the copied cookies don't reliably carry a live Kaltura session token.
-
-Use Playwright to parse `a.item_link` elements. Extract entry IDs from hrefs matching:
-
-```text
-/media/t/{entry_id}/
-```
-
-Open each media page directly and capture HLS as described above.
-
-## 6. Incremental Runs
-
-`course_manifest.json` stores:
-
-```json
-{
-  "course_id": "...",
-  "course_label": "...",
-  "files": [],
-  "videos": [],
-  "media_gallery": []
-}
-```
-
-Before downloading, check whether an existing entry has `local_path` and the file still exists. If so, mark it `cached` and skip the network download.
-
-When new course materials are added later, rerun the same scripts with the same `--out-dir`. Existing items remain cached and only new resources are downloaded.
-
-When writing an updated manifest, always merge into the existing file (load it first, only replace the specific keys this run produced) rather than constructing a fresh dict and overwriting the whole file — a script that only knows about `files`/`videos` must not silently drop a `media_gallery` key (or vice versa) that a different script maintains. If a listing/parse step returns zero items, treat that as likely session/auth flakiness rather than ground truth and keep existing entries untouched instead of wiping them — a real empty state should be confirmed by at least one retry with a fresh session first.
-
-## 7. Troubleshooting
-
-- `401` or redirect to login: Chrome login may have expired; ask user to refresh NTULearn in Chrome.
-- No HLS manifest captured: ensure Playwright follows the LTI launch, wait longer, and verify cookies include `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, and `.ntu.edu.sg`.
-- `Protocol not found` from Playwright ffmpeg: do not use the minimal Playwright ffmpeg for HTTPS or MP4; use `imageio-ffmpeg` for remuxing and `yt-dlp` for downloading.
-- Incorrect folder/file naming: compare source `displayName` and `linkName`. Prefer course page display names unless the user requests otherwise.
-- Duplicate embedded resources: use a stable resource key from `contentId` plus URL or file name.
-- A folder/document title on the course page can collide with an existing downloaded file's name (e.g. an instructor renumbers content and a new folder is literally named `Topic 5 (Files).pdf`, identical to the old flat file it replaces). Before creating a directory, check whether that exact path already exists as a file and rename the old file aside first, rather than crashing or silently overwriting.
+- `401` from the API after `login` succeeded: the profile is open elsewhere or SSO now requires
+  MFA again; rerun `login`.
+- No HLS manifest: the LTI tool is not a video (e.g. a quiz) or Kaltura changed its player; look at
+  the item in the browser.
+- Wrong or changed file names: Blackboard's `displayName` and `linkName` can differ from what the
+  page shows; the manifest keeps the original metadata for comparison.
+- A teacher replaces a file under the same name: the downloader skips by path, so it is not
+  noticed. Delete the local file to fetch it again.
