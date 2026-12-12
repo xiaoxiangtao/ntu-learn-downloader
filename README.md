@@ -44,6 +44,15 @@ On Windows use `py` instead of `python` if that is how Python is installed. No a
 `python scripts/ntu.py update --course CA6115 --only files,videos` limits a run;
 the steps are `files, videos, gallery, zoom, pages`.
 
+The summary at the end also lists, per course, items no step downloads: quizzes and submission
+links (expected), links to other sites such as Kaggle notebooks or a video on OneDrive, and content
+types the tool does not know yet. Each is in the log with its content id, so you or your agent can
+decide whether it matters.
+
+If a Zoom recording fails because its passcode is written in an unusual way, pass it yourself:
+`python scripts/ntu.py update --course CA6115 --only zoom --zoom-passcode '_6295430_1=CODE'`
+(repeat the option for each link; the content id is in the log). It is used once and not stored.
+
 ## Signing in
 
 **Default: the tool's own browser profile.** `ntu.py login` opens a separate Chromium window that
@@ -86,7 +95,9 @@ limit. Over-long file names are shortened automatically; choosing a short save f
 Point Claude Code, Codex or another agent at this folder (or install it as a skill) and ask it to
 download or update your courses. [SKILL.md](SKILL.md) tells the agent to ask you where files
 should go and how to sign in, to leave the one interactive step (signing in) to you, and how to
-read each failure. What the agent needs:
+read each failure. When something is written in a form the tool does not recognise (a passcode,
+a link to another site, a new content type), SKILL.md has the agent look at the item, try the
+existing options and tell you what it found, and ask before changing any code. What the agent needs:
 
 - **Network**: `ntulearn.ntu.edu.sg`, `ntulearnv1.ntu.edu.sg`, `*.zoom.us`, Kaltura's CDN, the NTU
   sign-in hosts `login.microsoftonline.com` and `sts.ntu.edu.sg`, and PyPI plus Playwright's
