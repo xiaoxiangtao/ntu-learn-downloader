@@ -15,7 +15,7 @@ python scripts/ntu.py doctor [--json] [--skip-login]
 python scripts/ntu.py login [--zoom]
 python scripts/ntu.py courses [--add CODE ...] [--remove CODE ...]
 python scripts/ntu.py update [--course CODE ...] [--only files,videos,gallery,zoom,pages]
-                     [--gallery-url URL] [--zoom-passcode CONTENT_ID=CODE ...]
+                     [--gallery-url URL] [--zoom-passcode 'CONTENT_ID=CODE'] (repeat the option per link)
 ```
 
 ## 1. First run: initialise with the user

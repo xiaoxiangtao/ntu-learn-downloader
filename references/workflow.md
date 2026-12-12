@@ -68,8 +68,9 @@ v0.1 so existing archives are recognised. If a folder name is needed where an ol
 Open the share URL in the shared (Zoom-signed-in) context, fill the passcode if a password box is
 shown, capture the `ssrweb.zoom.us/...mp4?...` request, then stream it with the context's
 `zoom.us` cookies and `Referer: https://ntu-sg.zoom.us/`, checking `Content-Length`. Passcode
-matching accepts `Passcode`, `Access Passcode`, `Password` and `密码`, with an optional space and a
-half- or full-width colon; anything else is passed with `update --zoom-passcode CONTENT_ID=CODE`. Share pages with several
+matching accepts `Passcode` and `Access Passcode` (`Password`/`密码` only when there is no Passcode
+label), with an optional space and a half- or full-width colon; several different codes count as
+unrecognised. Those are passed with `update --zoom-passcode CONTENT_ID=CODE`. Share pages with several
 recordings: only the first is downloaded (logged as a warning). Passcodes are never stored.
 
 ## 6. Manifest (`manifest.py`)

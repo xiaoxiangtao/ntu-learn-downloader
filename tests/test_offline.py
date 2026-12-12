@@ -107,7 +107,8 @@ class Discovery(unittest.TestCase):
 
     def test_zoom_passcode_variants(self):
         for text in ("Passcode: a1@B", "Please use the password.\nPasscode : a1@B", "Passcode：a1@B",
-                     "Access Passcode: a1@B", "Password : a1@B", "密码：a1@B"):
+                     "Access Passcode: a1@B", "Password : a1@B", "密码：a1@B，请勿转发。",
+                     "Meeting Password: zz9 Recording Passcode: a1@B", "Password:\nPasscode: a1@B"):
             it = item("resource/x-bb-externallink", "Week 1", ["Zoom recordings"], description=text,
                       contentDetail={"resource/x-bb-externallink": {"url": "https://ntu-sg.zoom.us/rec/share/abc"}})
             self.assertEqual(zoom.links([it])[0]["_passcode"], "a1@B", text)
@@ -120,7 +121,16 @@ class Discovery(unittest.TestCase):
                  item("resource/x-bb-externallink", "Zoom", contentDetail=link("https://ntu-sg.zoom.us/rec/share/x")),
                  item("resource/x-bb-externallink", "Kaggle", contentDetail=link("https://www.kaggle.com/code/x")),
                  item("resource/x-bb-asmt-test-link", "Quiz")]
-        self.assertEqual([i["title"] for i in ntu._not_handled(items, blackboard, zoom)], ["Kaggle", "Quiz"])
+        launch = {"resource/x-bb-blti-link": {"launchLink": "/x"}}
+        items += [item("resource/x-bb-blti-link", "Lecture", contentDetail=launch),
+                  item("resource/x-bb-bltiplacement-Turnitin", "Turnitin"),
+                  item("resource/x-bb-externallink", "Broken", contentDetail=link("https://[bad"))]
+        self.assertEqual([i["title"] for i in ntu._not_handled(items, videos.lti_entries(items), blackboard, zoom)],
+                         ["Kaggle", "Quiz", "Turnitin", "Broken"])
+
+    def test_ambiguous_passcodes_are_left_to_the_user(self):
+        self.assertIsNone(zoom.passcode_in("Passcode: a1 ... Passcode: b2"))
+        self.assertEqual(zoom.passcode_in("Passcode: a1 (repeat) Passcode: a1"), "a1")
 
 
 class Collisions(unittest.TestCase):

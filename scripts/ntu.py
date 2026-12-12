@@ -96,9 +96,9 @@ def cmd_update(args) -> int:
         sys.exit("No courses selected. Run `python scripts/ntu.py courses` and add some with --add.")
     if args.gallery_url and (not args.course or len(courses) != 1):
         sys.exit("--gallery-url belongs to one course: also pass --course <CODE>.")
-    if any("=" not in x for x in args.zoom_passcode):
-        sys.exit("--zoom-passcode takes CONTENT_ID=CODE")
-    passcodes = dict(x.split("=", 1) for x in args.zoom_passcode)
+    passcodes = dict(x.split("=", 1) for x in args.zoom_passcode if "=" in x)
+    if len(passcodes) != len(args.zoom_passcode) or not all(k and v for k, v in passcodes.items()):
+        sys.exit("--zoom-passcode takes CONTENT_ID=CODE, once per link")
     summary, problems, notes = [], [], []
     with auth.browser_context() as context:
         auth.require_login(context)
@@ -120,7 +120,7 @@ def cmd_update(args) -> int:
                 summary.append(result)
                 continue
             entries = videos.lti_entries(items)
-            if skipped := _not_handled(items, blackboard, zoom):
+            if skipped := _not_handled(items, entries, blackboard, zoom):
                 for it in skipped:
                     logging.getLogger("update").info("Not handled by any step course=%s content_id=%s handler=%s title=%s",
                                                      course["code"], it["id"], it.get("contentHandler"), it.get("title"))
@@ -159,14 +159,16 @@ def cmd_update(args) -> int:
     return int(bool(problems))
 
 
-HANDLED = ("resource/x-bb-folder", "resource/x-bb-lesson", "resource/x-bb-file", "resource/x-bb-document", "resource/x-bb-blti-link")
+HANDLED = ("resource/x-bb-folder", "resource/x-bb-lesson", "resource/x-bb-file", "resource/x-bb-document")
 
 
-def _not_handled(items, blackboard, zoom) -> list[dict]:
-    """Items no step downloads (non-Zoom links, tests, forums, new content types), so an agent can judge them."""
+def _not_handled(items, entries, blackboard, zoom) -> list[dict]:
+    """Items no step downloads (non-Zoom links, tests, other LTI tools, new content types), so an agent can judge them."""
+    videos = {e["content_id"] for e in entries if e.get("launch_link")}
+
     def handled(it):
         handler = it.get("contentHandler") or ""
-        if handler in HANDLED or handler.startswith("resource/x-bb-bltiplacement"):
+        if handler in HANDLED or it.get("id") in videos:
             return True
         return handler == "resource/x-bb-externallink" and zoom.is_zoom((blackboard.detail(it) or {}).get("url") or "")
     return [it for it in items if not handled(it)]

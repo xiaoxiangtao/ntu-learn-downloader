@@ -19,7 +19,18 @@ from . import auth, blackboard, config, manifest
 
 LOG = logging.getLogger("zoom")
 ZOOM_PATH = re.compile(r"^/rec/(share|play)/")
-PASS_RE = re.compile(r"(?:Access\s+)?(?:Pass\s*code|Password|密码)\s*[:：]\s*(\S+)", re.I)  # "Passcode : x", "密码：x"
+# Zoom's own label first; "Password"/"密码" only when there is none. The value stops at CJK punctuation.
+PASS_RES = [re.compile(r"(?:Access\s+)?Pass\s*code\s*[:：]\s*([^\s，。；、]+)", re.I),
+            re.compile(r"(?:Password|密码)\s*[:：]\s*([^\s，。；、]+)", re.I)]
+
+
+def passcode_in(text: str) -> str | None:
+    """The passcode written in a description, or None when absent or ambiguous (then --zoom-passcode)."""
+    for pattern in PASS_RES:
+        values = {v for v in pattern.findall(text) if not v.endswith((":", "："))}
+        if values:
+            return values.pop() if len(values) == 1 else None
+    return None
 
 
 def on_zoom(url: str) -> bool:
@@ -29,7 +40,10 @@ def on_zoom(url: str) -> bool:
 
 
 def is_zoom(url: str) -> bool:
-    return on_zoom(url) and bool(ZOOM_PATH.match(urlparse(url).path))
+    try:
+        return on_zoom(url) and bool(ZOOM_PATH.match(urlparse(url).path))
+    except ValueError:  # malformed link in a course item
+        return False
 
 
 def links(items: list[dict]) -> list[dict]:
@@ -38,9 +52,9 @@ def links(items: list[dict]) -> list[dict]:
         raw = (blackboard.detail(item) or {}).get("url") or ""
         url = raw.split("?")[0].split("#")[0]  # a ?pwd= query would be a credential: never stored or used as a key
         if item.get("contentHandler") == "resource/x-bb-externallink" and is_zoom(raw):
-            match = PASS_RE.search(blackboard.text_of(item))
+            passcode = passcode_in(blackboard.text_of(item))
             found.append({"content_id": item["id"], "title": " - ".join(item["_path"] + [item.get("title", "")]),
-                          "share_url": url, "_open_url": raw, "_passcode": match.group(1) if match else None})
+                          "share_url": url, "_open_url": raw, "_passcode": passcode})
     return found
 
 
@@ -64,8 +78,11 @@ def _capture_mp4(context, open_url: str, share_url: str, passcode: str | None) -
             if not passcode:
                 raise RuntimeError("the recording needs a passcode that was not recognised in the course item; "
                                    "pass it with --zoom-passcode CONTENT_ID=CODE")
-            box.first.fill(passcode)
-            page.keyboard.press("Enter")
+            try:
+                box.first.fill(passcode)
+                page.keyboard.press("Enter")
+            except Exception:  # Playwright's error text can quote the filled value
+                raise RuntimeError("could not enter the passcode on the Zoom page") from None
         for _ in range(40):
             if urls:
                 break
